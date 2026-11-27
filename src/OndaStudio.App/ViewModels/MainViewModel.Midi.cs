@@ -185,6 +185,11 @@ public sealed partial class MainViewModel
             StatusText = "Selecciona una pista MIDI (o agrega una en Pistas › Agregar pista MIDI).";
             return;
         }
+        if (track.Locked)
+        {
+            StatusText = LockedMessage;
+            return;
+        }
         double bar = Tempo.FramesPerBar(Project.SampleRate);
         long start = (long)Math.Round(Math.Floor((at ?? CursorFrame) / bar) * bar);
         var clip = new ClipData { Name = "Clip MIDI", Start = start, Length = (long)Math.Round(bar * 4), Notes = [] };
@@ -218,8 +223,12 @@ public sealed partial class MainViewModel
         long at = empty ? 0 : CursorFrame;
         string name = Path.GetFileNameWithoutExtension(path);
         var clips = file.Tracks.Select(t => new ClipData { Name = name, Start = at, Length = Math.Max(1, t.Length), Notes = t.Notes }).ToList();
+        string kept = path;
+        try { kept = KeepMidiCopy(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Services.Log.Write($"No se copió el .mid al proyecto: {ex.Message}"); }
         Edit("Importar MIDI", () =>
         {
+            RegisterMedia(kept, name, MediaKind.Midi);
             if (empty)
             {
                 Project.Bpm = file.Bpm;
@@ -352,6 +361,13 @@ public sealed partial class MainViewModel
     {
         if (_pianoRollClip is not { } clip || clip.Data.Notes is not { } notes) return;
         notes.Sort(MidiNoteOrder.Instance);
+        if (IsLocked(clip))
+        {
+            Project = EditHistory.Restore(before);
+            RebuildViews();
+            StatusText = LockedMessage;
+            return;
+        }
         Project.FormatVersion = ProjectStore.CurrentVersion;
         History.Record(name, before, Project);
         SyncEngineTracks();

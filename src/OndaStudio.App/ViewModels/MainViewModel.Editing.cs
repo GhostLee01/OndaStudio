@@ -46,7 +46,7 @@ public sealed partial class MainViewModel
         get => _laneHeight;
         set
         {
-            if (!SetProperty(ref _laneHeight, Math.Clamp(value, 172, 360))) return;
+            if (!SetProperty(ref _laneHeight, Math.Clamp(value, 78, 240))) return;
             foreach (var track in Tracks) track.LaneHeight = _laneHeight;
             OnPropertyChanged(nameof(TracksHeight));
             TimelineChanged?.Invoke();
@@ -128,6 +128,7 @@ public sealed partial class MainViewModel
     {
         foreach (string name in new[] { nameof(CanUndo), nameof(CanRedo), nameof(UndoLabel), nameof(RedoLabel), nameof(CanEditClip), nameof(CanEditAudioClip),
                      nameof(CanEditNotes), nameof(CanExport), nameof(SelectedClipText), nameof(HasClipSelection) }) OnPropertyChanged(name);
+        MediaChanged?.Invoke();
     }
 
     private void RebuildViews(string? clipId = null, string? trackId = null)
@@ -173,6 +174,7 @@ public sealed partial class MainViewModel
         else if (Engine.IsOpen) Engine.EnableInput(false);
         TracksStructureChanged();
         NotifyEditing();
+        RefreshViewMode();
         _ = LoadAllPeaksAsync();
     }
 
@@ -181,7 +183,9 @@ public sealed partial class MainViewModel
         if (!CanEdit || ProjectPath is null) return;
         StopPlayback();
         string before = EditHistory.Snapshot(Project);
+        var locked = LockedClips();
         edit();
+        if (RevertIfLocked(locked, before)) return;
         Project.FormatVersion = ProjectStore.CurrentVersion;
         History.Record(name, before, Project);
         RebuildViews(selectId);
@@ -292,19 +296,23 @@ public sealed partial class MainViewModel
     {
         if (SelectedClip is { } clip) SetSelection(clip.Data.Start, clip.Data.End);
     }
-    public void ApplyEffects(ClipData settings, double fadeInSeconds, double fadeOutSeconds)
+    public void ApplyEffects(ClipData settings, double fadeInSeconds, double fadeOutSeconds, bool allSelected = false)
     {
         if (SelectedClip is not { IsMidi: false } view) return;
+        var targets = allSelected ? SelectedClips.Where(v => !v.IsMidi).ToList() : [view];
         Edit("Aplicar efectos", () =>
         {
-            var c = view.Data;
-            c.GainDb = Math.Clamp(settings.GainDb, -60, 24);
-            c.Invert = settings.Invert;
-            c.LowDb = Math.Clamp(settings.LowDb, -18, 18); c.MidDb = Math.Clamp(settings.MidDb, -18, 18); c.HighDb = Math.Clamp(settings.HighDb, -18, 18);
-            c.Compressor = settings.Compressor; c.ThresholdDb = Math.Clamp(settings.ThresholdDb, -60, 0); c.Ratio = Math.Clamp(settings.Ratio, 1, 20);
-            c.FadeIn = Math.Clamp((long)(fadeInSeconds * Project.SampleRate), 0, c.Length);
-            c.FadeOut = Math.Clamp((long)(fadeOutSeconds * Project.SampleRate), 0, c.Length);
-            c.EnvelopeOffset = 0; c.EnvelopeLength = c.Length;
+            foreach (var c in targets.Select(t => t.Data))
+            {
+                c.GainDb = Math.Clamp(settings.GainDb, -60, 24);
+                c.Invert = settings.Invert;
+                c.LowDb = Math.Clamp(settings.LowDb, -18, 18); c.MidDb = Math.Clamp(settings.MidDb, -18, 18); c.HighDb = Math.Clamp(settings.HighDb, -18, 18);
+                c.Compressor = settings.Compressor; c.ThresholdDb = Math.Clamp(settings.ThresholdDb, -60, 0); c.Ratio = Math.Clamp(settings.Ratio, 1, 20);
+                c.FadeIn = Math.Clamp((long)Math.Round(fadeInSeconds * Project.SampleRate), 0, c.Length);
+                c.FadeOut = Math.Clamp((long)Math.Round(fadeOutSeconds * Project.SampleRate), 0, c.Length);
+                c.FadeInCurve = settings.FadeInCurve; c.FadeOutCurve = settings.FadeOutCurve;
+                c.EnvelopeOffset = 0; c.EnvelopeLength = c.Length;
+            }
         });
     }
     public async Task NormalizeAsync()
@@ -333,6 +341,11 @@ public sealed partial class MainViewModel
     public async Task ImportAudioAsync(string source, TrackViewModel? targetTrack = null, long? at = null)
     {
         if (!CanEdit || ProjectPath is null) return;
+        if (targetTrack is { IsMidi: false, Locked: true })
+        {
+            StatusText = LockedMessage;
+            return;
+        }
         StopPlayback();
         string before = EditHistory.Snapshot(Project);
         string folder = ProjectStore.AudioFolder(ProjectPath);
@@ -353,6 +366,7 @@ public sealed partial class MainViewModel
                 Project.Tracks.Add(track);
             }
             track.Clips.Add(clip);
+            RegisterMedia(target, name, MediaKind.Audio);
             Project.FormatVersion = ProjectStore.CurrentVersion;
             History.Record("Importar audio", before, Project);
             RebuildViews(clip.Id, track.Id);

@@ -11,7 +11,7 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 ## Estado
 | Fase | Contenido | Estado |
 |---|---|---|
-| 1 | UI Cool Edit, pistas compactas, panel lateral, F12, fundidos y ganancia sobre el clip, `.onda` | Pendiente de aprobación |
+| 1 | UI Cool Edit, pistas compactas, panel lateral, F12, fundidos y ganancia sobre el clip, `.onda` | Hecha; falta probarla a mano y confirmar |
 | 2 | Monitoreo, buses, automatización, crossfades | Pendiente |
 | 3 | Editor a nivel de muestra, espectrograma, FFT | Pendiente |
 | 4 | Rack en tiempo real, modo dual, suite DSP | Pendiente |
@@ -19,11 +19,12 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 | 6 | Host VST3 x64 | Pendiente |
 
 ## Mapa del código (punto de partida)
-- Interfaz: `src/OndaStudio.App/` — `MainWindow.xaml(.cs)`, `MainWindow.Editing.cs` (diálogo numérico de efectos),
-  `ViewModels/MainViewModel*.cs`, `ViewModels/TrackViewModel.cs`, `Controls/TimelineRenderer.cs` (Win2D).
-- Modelo: `src/OndaStudio.Core/Project/ProjectModel.cs` (`FormatVersion` 3, extensión `.ondaproj`).
-- Edición y DSP: `Core/Editing/EditHistory.cs` (`ClipEdits.Envelope`), `Core/Editing/EffectPresets.cs`,
-  `Core/Audio/ClipDsp.cs` (se ejecuta en el lector de disco), `Core/Mixing/Mixing.cs`.
+- Interfaz: `src/OndaStudio.App/` — `MainWindow.xaml(.cs)`, `MainWindow.V2.cs` (vistas, zoom, guardado),
+  `MainWindow.Editing.cs` (diálogo numérico), `ViewModels/MainViewModel*.cs` (lo nuevo en `.V2.cs`),
+  `Controls/` — `TimelineRenderer`, `WaveEditorView`, `TrackHeader`, `SidePanel`, `ClipShapes`, `ValueEditor`.
+- Modelo: `src/OndaStudio.Core/Project/ProjectModel.cs` (`FormatVersion` 4, extensión `.onda`).
+- Edición y DSP: `Core/Editing/EditHistory.cs` (`ClipEdits`: envolvente y curvas), `Core/Editing/EffectPresets.cs`,
+  `Core/Audio/ClipDsp.cs` (clip, en el lector de disco), `Core/Audio/ThreeBandEq.cs` (EQ de pista), `Core/Mixing/Mixing.cs`.
 - Motor: `src/OndaStudio.Audio/Engine/AudioEngine.cs`, `EngineParts.cs` (`TrackReader`).
 - Verificación: `dotnet test tests/OndaStudio.Tests` y `OndaStudio.exe --selftest <carpeta>` (`Services/SelfTest.cs`).
 
@@ -38,50 +39,66 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 
 ## Fase 1 — Interfaz nueva, manipulación directa y `.onda`
 
+**Resultado:** compila sin advertencias; 79 pruebas y 73 comprobaciones de la autoprueba en verde (línea base: 67 y 56).
+
+**Pendiente de comprobar a mano** (la autoprueba no mueve el ratón ni usa dispositivos reales):
+- [ ] Arrastrar tiradores de fundido, línea de ganancia, bordes de selección y menús de clic derecho.
+- [ ] Doble clic para teclear valores.
+- [ ] Arrastrar desde Archivos, Efectos y Favoritos a una pista.
+- [ ] Auto-Play (usa el dispositivo predeterminado de Windows, no el elegido en la app).
+- [ ] Ventana angosta (mínimo 1040 px) y selector de «Guardar como».
+- [ ] EQ de pista a oído con la tarjeta real.
+
+**Decisiones y límites:**
+- La barra de transporte quedó en `MainWindow.xaml` (no como control aparte).
+- Fundido sobre una selección interior: parte el clip en sus bordes (no destructivo, se deshace).
+- Deshacer puede revertir cambios hechos a una pista antes de bloquearla.
+- En la vista de edición, Supr, flechas y Ctrl+X no actúan hasta la Fase 3.
+
 ### 1.0 Línea base
-- [ ] Compilar y correr pruebas y autoprueba antes de tocar nada; anotar el resultado.
+- [x] Compilar y correr pruebas y autoprueba antes de tocar nada; anotar el resultado.
 
 ### 1.1 Proyecto `.onda` (primero: lo demás depende del modelo)
-- [ ] Guardar como `.onda` (misma carpeta + `Audio/`); seguir abriendo `.ondaproj` y conservar el original.
-- [ ] `FormatVersion` 4: curva de entrada/salida por clip, `Locked` y EQ H/M/L por pista, lista de archivos del proyecto.
-- [ ] Diálogo abrir, arrastrar y soltar, "guardar como" y reapertura del último proyecto.
+- [x] Guardar como `.onda` (misma carpeta + `Audio/`); seguir abriendo `.ondaproj` y conservar el original.
+- [x] `FormatVersion` 4: curva de entrada/salida por clip, `Locked` y EQ H/M/L por pista, lista de archivos del proyecto.
+- [x] Diálogo abrir, arrastrar y soltar, "guardar como" y reapertura del último proyecto.
 
 ### 1.2 Fundidos y ganancia (lógica en Core)
-- [ ] Curvas Lineal, Logarítmica, Exponencial y S en `ClipEdits.Envelope`; respetar clips partidos (`EnvelopeOffset`).
-- [ ] Misma curva en reproducción, exportación y dibujo; pruebas unitarias.
+- [x] Curvas Lineal, Logarítmica, Exponencial y S en `ClipEdits.Envelope`; respetar clips partidos (`EnvelopeOffset`).
+- [x] Misma curva en reproducción, exportación y dibujo; pruebas unitarias.
 
 ### 1.3 Layout y barra de transporte
-- [ ] Separar `MainWindow.xaml` en controles: `TransportBar`, `SidePanel`, `TrackHeader`, `WaveEditorView`.
-- [ ] Barra compacta: Inicio, Stop, Play, Pausa, Bucle, Grabar; zoom H/V, a selección, ver todo; reloj grande.
-- [ ] Medidores Master L/R con pico; LUFS y True Peak muestran "—" hasta la Fase 5.
-- [ ] Conservar tempo, metrónomo, ajustes de grabación y audio, y menú.
-- [ ] Zoom vertical y zoom a selección en `TimelineRenderer`.
+- [x] Separar `MainWindow.xaml` en controles: `TransportBar`, `SidePanel`, `TrackHeader`, `WaveEditorView`.
+- [x] Barra compacta: Inicio, Stop, Play, Pausa, Bucle, Grabar; zoom H/V, a selección, ver todo; reloj grande.
+- [x] Medidores Master L/R con pico; LUFS y True Peak muestran "—" hasta la Fase 5.
+- [x] Conservar tempo, metrónomo, ajustes de grabación y audio, y menú.
+- [x] Zoom vertical y zoom a selección en `TimelineRenderer`.
 
 ### 1.4 Pistas compactas
-- [ ] Altura ~80 px (hoy el mínimo es 172) para ver 6–8 pistas; ajustable.
-- [ ] Siempre visibles: nombre, R, S, M, monitoreo (deshabilitado hasta Fase 2), FX, Lock.
-- [ ] Pestañas `Vol` (dB, paneo, Rec; Out fijo en Master hasta Fase 2), `EQ` (H/M/L), `Bus` (aviso hasta Fase 2).
-- [ ] EQ de pista funcional en el motor y en la exportación, sin clics al mover.
-- [ ] Lock: impide mover, recortar, editar, borrar y grabar sobre la pista.
-- [ ] FX (hasta Fase 4): abre el editor numérico actual para los clips de la pista.
+- [x] Altura ~80 px (hoy el mínimo es 172) para ver 6–8 pistas; ajustable.
+- [x] Siempre visibles: nombre, R, S, M, monitoreo (deshabilitado hasta Fase 2), FX, Lock.
+- [x] Pestañas `Vol` (dB, paneo, Rec; Out fijo en Master hasta Fase 2), `EQ` (H/M/L), `Bus` (aviso hasta Fase 2).
+- [x] EQ de pista funcional en el motor y en la exportación, sin clics al mover.
+- [x] Lock: impide mover, recortar, editar, borrar y grabar sobre la pista.
+- [x] FX (hasta Fase 4): abre el editor numérico actual para los clips de la pista.
 
 ### 1.5 Panel lateral colapsable
-- [ ] `Archivos`: audio/MIDI/video, filtros, Auto-Play (preescucha sin mover el cursor), arrastrar a una pista.
-- [ ] `Efectos`: árbol por categorías; aplicar/arrastrar los que ya existen, el resto atenuados.
-- [ ] `Favoritos`: presets actuales (integrados y propios); cadenas en Fase 4.
+- [x] `Archivos`: audio/MIDI/video, filtros, Auto-Play (preescucha sin mover el cursor), arrastrar a una pista.
+- [x] `Efectos`: árbol por categorías; aplicar/arrastrar los que ya existen, el resto atenuados.
+- [x] `Favoritos`: presets actuales (integrados y propios); cadenas en Fase 4.
 
 ### 1.6 Vistas y F12
-- [ ] Conmutador Multipista / Edición de Onda arriba a la izquierda + F12.
-- [ ] Doble clic en clip de audio → Edición de Onda; en clip MIDI → piano roll como hoy.
-- [ ] Edición de Onda básica: onda grande del clip, zoom de precisión, selección con bordes arrastrables,
+- [x] Conmutador Multipista / Edición de Onda arriba a la izquierda + F12.
+- [x] Doble clic en clip de audio → Edición de Onda; en clip MIDI → piano roll como hoy.
+- [x] Edición de Onda básica: onda grande del clip, zoom de precisión, selección con bordes arrastrables,
       fundidos y ganancia. (Cortar/pegar por muestra es Fase 3.)
 
 ### 1.7 Manipulación directa
-- [ ] Tiradores de fundido en las esquinas superiores, con curva en vivo; clic derecho elige la forma.
-- [ ] En el editor, fundidos sobre la selección.
-- [ ] Línea de ganancia arrastrable (−60 a +24 dB): la onda crece o encoge, tooltip en dB, aviso de saturación.
-- [ ] Doble clic en un valor para teclearlo; un arrastre = un paso de deshacer.
-- [ ] El diálogo numérico actual se conserva y queda sincronizado (incluye forma de curva).
+- [x] Tiradores de fundido en las esquinas superiores, con curva en vivo; clic derecho elige la forma.
+- [x] En el editor, fundidos sobre la selección.
+- [x] Línea de ganancia arrastrable (−60 a +24 dB): la onda crece o encoge, tooltip en dB, aviso de saturación.
+- [x] Doble clic en un valor para teclearlo; un arrastre = un paso de deshacer.
+- [x] El diálogo numérico actual se conserva y queda sincronizado (incluye forma de curva).
 
 **Hecho cuando:** se ven 6+ pistas, F12 alterna vistas, fundidos y ganancia se editan con el mouse y se oyen igual
 que se ven, y un proyecto antiguo se abre y se guarda como `.onda`.

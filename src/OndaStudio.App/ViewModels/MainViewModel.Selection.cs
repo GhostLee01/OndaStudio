@@ -69,7 +69,9 @@ public sealed partial class MainViewModel
     {
         if (!CanEdit || ProjectPath is null) return;
         string before = EditHistory.Snapshot(Project);
+        var locked = LockedClips();
         edit();
+        if (RevertIfLocked(locked, before)) return;
         Project.FormatVersion = ProjectStore.CurrentVersion;
         History.Record(name, before, Project, mergeKey);
         SyncEngineTracks();
@@ -94,6 +96,10 @@ public sealed partial class MainViewModel
             track.Solo = current.Solo;
             track.Armed = current.Armed;
             track.Input = current.Input;
+            track.Locked = current.Locked;
+            track.LowDb = current.LowDb;
+            track.MidDb = current.MidDb;
+            track.HighDb = current.HighDb;
             track.Program = current.Program;
             track.Drums = current.Drums;
             track.Name = current.Name;

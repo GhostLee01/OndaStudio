@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="OndaStudio.App.Controls.SidePanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <UserControl.Resources>
+        <Style x:Key="TabToggle" TargetType="ToggleButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style x:Key="PanelList" TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="8,0" />
+        </Style>
+    </UserControl.Resources>
+
+    <Border Width="232" Background="#12151C" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1" CornerRadius="8">
+        <Grid Padding="6" RowSpacing="6">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Grid ColumnSpacing="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <ToggleButton x:Name="FilesTab" Style="{StaticResource TabToggle}" Content="Archivos" IsChecked="True" Click="Tab_Click" />
+                <ToggleButton x:Name="EffectsTab" Grid.Column="1" Style="{StaticResource TabToggle}" Content="Efectos" Click="Tab_Click" />
+                <ToggleButton x:Name="FavoritesTab" Grid.Column="2" Style="{StaticResource TabToggle}" Content="Favoritos" Click="Tab_Click" />
+            </Grid>
+
+            <!-- Archivos -->
+            <Grid x:Name="FilesPage" Grid.Row="1" RowSpacing="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <ComboBox x:Name="FilterCombo" HorizontalAlignment="Stretch" Height="28" MinHeight="28" FontSize="12" SelectionChanged="Filter_Changed" />
+                    <Button Grid.Column="1" Height="28" Padding="8,0" Click="Add_Click" ToolTipService.ToolTip="Agregar archivos al proyecto (sin colocarlos en una pista)">
+                        <FontIcon Glyph="&#xE710;" FontFamily="{StaticResource IconFont}" FontSize="12" />
+                    </Button>
+                </Grid>
+                <Grid Grid.Row="1">
+                    <CheckBox x:Name="AutoPlayCheck" Content="Auto-Play" FontSize="12" MinHeight="26" MinWidth="0" Click="AutoPlay_Click"
+                              ToolTipService.ToolTip="Preescuchar al hacer clic (suena por el dispositivo predeterminado de Windows)" />
+                    <Button HorizontalAlignment="Right" Height="26" Padding="8,0" Click="Stop_Click" ToolTipService.ToolTip="Detener la preescucha">
+                        <FontIcon Glyph="&#xE71A;" FontFamily="{StaticResource IconFont}" FontSize="10" />
+                    </Button>
+                </Grid>
+                <ListView x:Name="FilesList" Grid.Row="2" CanDragItems="True" SelectionMode="Single" IsItemClickEnabled="True" ItemContainerStyle="{StaticResource PanelList}"
+                          ItemClick="Files_ItemClick" DoubleTapped="Files_DoubleTapped" DragItemsStarting="Files_DragStarting" />
+                <TextBlock x:Name="FilesHint" Grid.Row="3" Style="{StaticResource HintStyle}" FontSize="11" Text="Arrastra a una pista, o doble clic para colocarlo en el cursor." />
+            </Grid>
+
+            <!-- Efectos -->
+            <Grid x:Name="EffectsPage" Grid.Row="1" Visibility="Collapsed" RowSpacing="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TreeView x:Name="EffectsTree" CanDragItems="True" CanReorderItems="False" SelectionMode="Single"
+                          DoubleTapped="Effects_DoubleTapped" DragItemsStarting="Effects_DragStarting" />
+                <TextBlock Grid.Row="1" Style="{StaticResource HintStyle}" FontSize="11" Text="Doble clic: a los clips seleccionados. O arrastra sobre un clip o una pista." />
+            </Grid>
+
+            <!-- Favoritos -->
+            <Grid x:Name="FavoritesPage" Grid.Row="1" Visibility="Collapsed" RowSpacing="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <ListView x:Name="FavoritesList" CanDragItems="True" SelectionMode="Single" ItemContainerStyle="{StaticResource PanelList}"
+                          DoubleTapped="Favorites_DoubleTapped" DragItemsStarting="Favorites_DragStarting" />
+                <TextBlock Grid.Row="1" Style="{StaticResource HintStyle}" FontSize="11" Text="Presets propios (★) e incluidos. Las cadenas de efectos llegan en la fase 4." />
+            </Grid>
+        </Grid>
+    </Border>
+</UserControl>

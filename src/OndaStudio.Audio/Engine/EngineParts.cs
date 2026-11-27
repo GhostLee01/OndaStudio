@@ -17,6 +17,11 @@ public sealed class TrackMix
     public volatile bool Mute;
     public volatile bool Solo;
 
+    /// <summary>Ecualizador de pista en dB.</summary>
+    public volatile float LowDb;
+    public volatile float MidDb;
+    public volatile float HighDb;
+
     /// <summary>Nivel después del fader y el paneo (L/R).</summary>
     public PeakMeter Meter { get; } = new(2);
 }
@@ -214,9 +219,10 @@ internal sealed class TrackReader(int channels, IReadOnlyList<ClipSource> clips)
 /// <summary>Estado de reproducción de una pista en el motor (audio desde disco, o MIDI con su sintetizador).</summary>
 internal sealed class TrackPlayback : IDisposable
 {
-    public TrackPlayback(TrackSetup setup, int ringFrames, ISynth? synth = null)
+    public TrackPlayback(TrackSetup setup, int ringFrames, int sampleRate, ISynth? synth = null)
     {
         Setup = setup;
+        Eq = new ThreeBandEq(sampleRate, setup.Midi is null ? setup.Channels : 2);
         if (setup.Midi is { } midi && synth is not null)
         {
             Midi = new MidiPlayback(synth, MidiSchedule.Build(midi.Clips, midi.Drums ? GeneralMidi.DrumChannel : 0), midi.Program, midi.Drums);
@@ -231,6 +237,7 @@ internal sealed class TrackPlayback : IDisposable
     }
 
     public TrackSetup Setup { get; }
+    public ThreeBandEq Eq { get; }
     public TrackMix Mix => Setup.Mix;
     public int Channels => Midi is null ? Setup.Channels : 2;
     public SpscRing Ring { get; }

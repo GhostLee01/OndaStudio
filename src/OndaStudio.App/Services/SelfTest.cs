@@ -16,7 +16,7 @@ namespace OndaStudio.App.Services;
 /// encima con la salida volviendo por la entrada, mide la alineación, prueba la mezcla,
 /// guarda y vuelve a abrir el proyecto. Deja capturas y selftest.json.
 /// </summary>
-internal static class SelfTest
+internal static partial class SelfTest
 {
     public static async Task RunAsync(MainWindow window, string folder)
     {
@@ -187,6 +187,8 @@ internal static class SelfTest
 
             await Task.Delay(1000);
             await WindowCapture.SavePngAsync(window.Handle, Path.Combine(folder, "03-final.png"));
+
+            await V2Async(window, folder, check);
         }
         catch (Exception ex)
         {

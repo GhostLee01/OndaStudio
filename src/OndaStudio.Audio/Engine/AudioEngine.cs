@@ -373,7 +373,7 @@ public sealed class AudioEngine : IDisposable
             {
                 ISynth? synth = null;
                 if (s.Midi is not null && !_synths.TryGetValue(s.Id, out synth)) _synths[s.Id] = synth = _synthFactory.Create(SampleRate);
-                return new TrackPlayback(s, SampleRate * RingSeconds, synth);
+                return new TrackPlayback(s, SampleRate * RingSeconds, SampleRate, synth);
             }).ToArray();
             foreach (var t in old) t.Dispose();
         }
@@ -574,6 +574,7 @@ public sealed class AudioEngine : IDisposable
     {
         int channels = track.Channels;
         var mix = track.Mix;
+        track.Eq.Process(buffer[..(frames * channels)], mix.LowDb, mix.MidDb, mix.HighDb);
         PanLaw.Gains(mix.Pan, channels, out float left, out float right);
         float gain = mix.Gain;
         left *= gain;

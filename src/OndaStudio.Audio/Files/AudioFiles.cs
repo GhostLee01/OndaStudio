@@ -92,7 +92,8 @@ public sealed class AudioFiles(string toolsFolder)
     public static TrackSetup[] Setups(ProjectData project, string projectPath) =>
         project.Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi ? 2 : t.Channels,
             t.IsMidi ? [] : t.Clips.Select(c => new ClipSource(ProjectStore.Resolve(projectPath, c.File), c.Start, c.Offset, c.Length, c)).ToArray(),
-            new TrackMix { Gain = t.VolumeDb <= -60 ? 0 : (float)Math.Pow(10, t.VolumeDb / 20), Pan = (float)t.Pan, Mute = t.Mute, Solo = t.Solo },
+            new TrackMix { Gain = t.VolumeDb <= -60 ? 0 : (float)Math.Pow(10, t.VolumeDb / 20), Pan = (float)t.Pan, Mute = t.Mute, Solo = t.Solo,
+                LowDb = (float)t.LowDb, MidDb = (float)t.MidDb, HighDb = (float)t.HighDb },
             t.IsMidi ? MidiSetup(t) : null)).ToArray();
 
     /// <summary>Instrumento y clips de una pista MIDI tal como los usa el motor.</summary>
@@ -135,6 +136,7 @@ public sealed class AudioFiles(string toolsFolder)
         var midi = active.Select(s => s.Midi is { } m
             ? new MidiPlayback(synths.Create(project.SampleRate), MidiSchedule.Build(m.Clips, m.Drums ? GeneralMidi.DrumChannel : 0), m.Program, m.Drums)
             : null).ToArray();
+        var eqs = active.Select(s => new ThreeBandEq(project.SampleRate, s.Midi is null ? s.Channels : 2)).ToArray();
         var mix = new float[8192 * 2];
         var track = new float[8192 * 2];
         var synthLeft = new float[8192];
@@ -164,6 +166,7 @@ public sealed class AudioFiles(string toolsFolder)
                         }
                     }
                     else readers[i].Read(position, track.AsSpan(0, frames * setup.Channels));
+                    eqs[i].Process(track.AsSpan(0, frames * setup.Channels), setup.Mix.LowDb, setup.Mix.MidDb, setup.Mix.HighDb);
                     PanLaw.Gains(setup.Mix.Pan, setup.Channels, out float left, out float right);
                     for (int f = 0; f < frames; f++)
                     {

@@ -132,9 +132,74 @@ public static class ClipEdits
         long total = clip.EnvelopeLength > 0 ? clip.EnvelopeLength : clip.Length;
         long frame = localFrame + clip.EnvelopeOffset;
         double gain = 1;
-        if (clip.FadeIn > 0) gain = Math.Min(gain, (double)frame / clip.FadeIn);
-        if (clip.FadeOut > 0) gain = Math.Min(gain, (double)(total - 1 - frame) / clip.FadeOut);
-        return (float)Math.Clamp(gain, 0, 1);
+        if (clip.FadeIn > 0) gain = Math.Min(gain, Shape(clip.FadeInCurve, (double)frame / clip.FadeIn));
+        if (clip.FadeOut > 0) gain = Math.Min(gain, Shape(clip.FadeOutCurve, (double)(total - 1 - frame) / clip.FadeOut));
+        return (float)gain;
+    }
+
+    /// <summary>Ganancia (0..1) de un fundido cuando se ha recorrido la fracción <paramref name="t"/> desde el silencio.</summary>
+    public static double Shape(FadeCurve curve, double t)
+    {
+        t = Math.Clamp(t, 0, 1);
+        return curve switch
+        {
+            FadeCurve.Logarithmic => Math.Log10(1 + 9 * t),
+            FadeCurve.Exponential => (Math.Pow(10, t) - 1) / 9,
+            FadeCurve.SCurve => (1 - Math.Cos(Math.PI * t)) / 2,
+            _ => t,
+        };
+    }
+
+    /// <summary>Parte del fundido que se oye dentro del clip (en un clip partido, la envolvente puede empezar fuera).</summary>
+    public static long VisibleFade(ClipData clip, bool fadeIn)
+    {
+        long total = clip.EnvelopeLength > 0 ? clip.EnvelopeLength : clip.Length;
+        long length = fadeIn ? clip.FadeIn - clip.EnvelopeOffset : clip.FadeOut - (total - (clip.EnvelopeOffset + clip.Length));
+        return Math.Clamp(length, 0, clip.Length);
+    }
+
+    /// <summary>Hace que la envolvente coincida con el clip (necesario antes de editar sus fundidos).</summary>
+    public static void RebaseEnvelope(ClipData clip)
+    {
+        long fadeIn = VisibleFade(clip, true), fadeOut = VisibleFade(clip, false);
+        clip.FadeIn = fadeIn;
+        clip.FadeOut = fadeOut;
+        clip.EnvelopeOffset = 0;
+        clip.EnvelopeLength = clip.Length;
+    }
+
+    public static void SetFade(ClipData clip, bool fadeIn, long frames)
+    {
+        RebaseEnvelope(clip);
+        if (fadeIn) clip.FadeIn = Math.Clamp(frames, 0, clip.Length);
+        else clip.FadeOut = Math.Clamp(frames, 0, clip.Length);
+    }
+
+    /// <summary>
+    /// Fundido sobre un tramo del clip (selección del editor): el clip se parte en los bordes del tramo y el trozo
+    /// central recibe el fundido completo. Devuelve ese trozo.
+    /// </summary>
+    public static ClipData FadeRange(List<ClipData> clips, ClipData clip, long from, long to, bool fadeIn)
+    {
+        from = Math.Max(from, clip.Start);
+        to = Math.Min(to, clip.End);
+        if (to <= from) throw new ArgumentOutOfRangeException(nameof(from));
+        var target = clip;
+        if (from > target.Start)
+        {
+            var right = Split(target, from);
+            clips.Insert(clips.IndexOf(target) + 1, right);
+            RebaseEnvelope(target);
+            target = right;
+        }
+        if (to < target.End)
+        {
+            var right = Split(target, to);
+            clips.Insert(clips.IndexOf(target) + 1, right);
+            RebaseEnvelope(right);
+        }
+        SetFade(target, fadeIn, target.Length);
+        return target;
     }
 }
 

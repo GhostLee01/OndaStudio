@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="OndaStudio.App.Controls.WaveEditorView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:win2d="using:Microsoft.Graphics.Canvas.UI.Xaml">
+
+    <UserControl.Resources>
+        <Style x:Key="EditorButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="12" />
+        </Style>
+        <Style x:Key="ValueText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+    </UserControl.Resources>
+
+    <Grid Background="#0E1117">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="36" />
+            <RowDefinition Height="22" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="26" />
+        </Grid.RowDefinitions>
+
+        <Grid Padding="10,0" ColumnSpacing="8" Background="#12151C">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="TitleText" Style="{StaticResource ValueText}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <CheckBox x:Name="SoloCheck" Content="Solo esta pista" FontSize="12" MinWidth="0" MinHeight="28" Margin="0,0,8,0" Click="Solo_Click"
+                          ToolTipService.ToolTip="Al reproducir en esta vista suena solo la pista del clip" />
+                <Button Style="{StaticResource EditorButton}" Content="Fundido entrada" Click="FadeIn_Click" ToolTipService.ToolTip="Sobre la selección o, sin ella, 1 s al principio" />
+                <Button Style="{StaticResource EditorButton}" Content="Fundido salida" Click="FadeOut_Click" ToolTipService.ToolTip="Sobre la selección o, sin ella, 1 s al final" />
+                <Button Style="{StaticResource EditorButton}" Content="Normalizar" Click="Normalize_Click" />
+                <Button Style="{StaticResource EditorButton}" Content="Numérico…" Click="Effects_Click" ToolTipService.ToolTip="Vista numérica rápida: amplificar, fundidos, EQ, compresor y presets" />
+                <Button Style="{StaticResource EditorButton}" Content="Todo" Click="Fit_Click" ToolTipService.ToolTip="Ver el clip entero (F)" />
+            </StackPanel>
+        </Grid>
+
+        <win2d:CanvasControl x:Name="Ruler" Grid.Row="1" ClearColor="#12151C" />
+        <Grid Grid.Row="2">
+            <win2d:CanvasControl x:Name="Wave" ClearColor="#0E1117" />
+            <win2d:CanvasControl x:Name="Overlay" ClearColor="Transparent" IsTabStop="True" UseSystemFocusVisuals="False"
+                                 AutomationProperties.Name="Editor de onda: arrastra para seleccionar; esquinas: fundidos; línea amarilla: ganancia" />
+        </Grid>
+        <ScrollBar x:Name="Scroll" Grid.Row="3" Orientation="Horizontal" IndicatorMode="MouseIndicator" Margin="4,0" />
+
+        <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="18" Padding="12,0" Background="#12151C">
+            <TextBlock x:Name="GainText" Style="{StaticResource ValueText}" DoubleTapped="Gain_DoubleTapped" ToolTipService.ToolTip="Doble clic para teclear" />
+            <TextBlock x:Name="FadeInText" Style="{StaticResource ValueText}" DoubleTapped="FadeIn_DoubleTapped" ToolTipService.ToolTip="Doble clic para teclear" />
+            <TextBlock x:Name="FadeOutText" Style="{StaticResource ValueText}" DoubleTapped="FadeOut_DoubleTapped" ToolTipService.ToolTip="Doble clic para teclear" />
+            <TextBlock x:Name="FromText" Style="{StaticResource ValueText}" DoubleTapped="From_DoubleTapped" ToolTipService.ToolTip="Inicio de la selección (doble clic para teclear)" />
+            <TextBlock x:Name="ToText" Style="{StaticResource ValueText}" DoubleTapped="To_DoubleTapped" ToolTipService.ToolTip="Fin de la selección (doble clic para teclear)" />
+            <TextBlock x:Name="LengthText" Style="{StaticResource ValueText}" Foreground="{StaticResource MutedBrush}" />
+        </StackPanel>
+    </Grid>
+</UserControl>

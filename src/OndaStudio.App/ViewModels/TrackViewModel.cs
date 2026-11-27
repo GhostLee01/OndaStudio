@@ -23,7 +23,7 @@ public sealed class ClipView(ClipData data, string fullPath)
 public sealed class TrackViewModel : ObservableObject
 {
     public static readonly string[] Palette = ["#38BDF8", "#A78BFA", "#F472B6", "#34D399", "#FBBF24", "#FB923C", "#60A5FA", "#F87171"];
-    private const double MeterWidth = 236;
+    private const double MeterWidth = 282;
 
     private readonly Action _changed;
     private readonly Action<TrackViewModel> _armChanged;
@@ -39,6 +39,9 @@ public sealed class TrackViewModel : ObservableObject
             Pan = (float)data.Pan,
             Mute = data.Mute,
             Solo = data.Solo,
+            LowDb = (float)data.LowDb,
+            MidDb = (float)data.MidDb,
+            HighDb = (float)data.HighDb,
         };
         Color = ParseColor(data.Color);
         ColorBrush = new SolidColorBrush(Color);
@@ -164,6 +167,11 @@ public sealed class TrackViewModel : ObservableObject
         set
         {
             if (value == Data.Armed) return;
+            if (value && Data.Locked)
+            {
+                OnPropertyChanged();
+                return;
+            }
             Data.Armed = value;
             OnPropertyChanged();
             _armChanged(this);
@@ -213,6 +221,95 @@ public sealed class TrackViewModel : ObservableObject
         Data.Input = Math.Clamp(saved, 0, InputOptions.Count - 1);
         OnPropertyChanged(nameof(InputIndex));
     }
+
+    // ---------- bloqueo, ecualizador y pestañas ----------
+
+    public Action<TrackViewModel>? LockChanged { get; set; }
+
+    public bool Locked
+    {
+        get => Data.Locked;
+        set
+        {
+            if (value == Data.Locked) return;
+            if (value) Armed = false;
+            Data.Locked = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(LockGlyph));
+            LockChanged?.Invoke(this);
+            _changed();
+        }
+    }
+
+    public string LockGlyph => Data.Locked ? "" : "";
+
+    public double LowDb
+    {
+        get => Data.LowDb;
+        set
+        {
+            double v = Math.Round(Math.Clamp(value, -18, 18), 1);
+            if (v == Data.LowDb) return;
+            Data.LowDb = v;
+            Mix.LowDb = (float)v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(LowText));
+            _changed();
+        }
+    }
+
+    public double MidDb
+    {
+        get => Data.MidDb;
+        set
+        {
+            double v = Math.Round(Math.Clamp(value, -18, 18), 1);
+            if (v == Data.MidDb) return;
+            Data.MidDb = v;
+            Mix.MidDb = (float)v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(MidText));
+            _changed();
+        }
+    }
+
+    public double HighDb
+    {
+        get => Data.HighDb;
+        set
+        {
+            double v = Math.Round(Math.Clamp(value, -18, 18), 1);
+            if (v == Data.HighDb) return;
+            Data.HighDb = v;
+            Mix.HighDb = (float)v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HighText));
+            _changed();
+        }
+    }
+
+    public string LowText => $"L {Data.LowDb:+0.#;−0.#;0}";
+    public string MidText => $"M {Data.MidDb:+0.#;−0.#;0}";
+    public string HighText => $"H {Data.HighDb:+0.#;−0.#;0}";
+
+    private int _tab;
+
+    /// <summary>Pestaña de la columna de pistas: 0 = Vol, 1 = EQ, 2 = Bus.</summary>
+    public int Tab
+    {
+        get => _tab;
+        set
+        {
+            if (!SetProperty(ref _tab, value)) return;
+            OnPropertyChanged(nameof(ShowVol));
+            OnPropertyChanged(nameof(ShowEq));
+            OnPropertyChanged(nameof(ShowBus));
+        }
+    }
+
+    public bool ShowVol => Tab == 0;
+    public bool ShowEq => Tab == 1;
+    public bool ShowBus => Tab == 2;
 
     // ---------- medidor ----------
 

@@ -1,4 +1,4 @@
-# Onda Studio (nativo, C# + WinUI 3)
+# Onda Studio 2.0 (nativo, C# + WinUI 3)
 
 Grabador y editor multipista para Windows 11, con pistas MIDI. Usa WinUI 3 para la interfaz,
 Win2D para dibujar, NAudio 3 para el audio (WASAPI compartido y exclusivo, ASIO dúplex y
@@ -23,7 +23,7 @@ OndaStudio/
 │  │  ├─ Editing/                   Historial (50 pasos), ediciones de clips y presets de edición
 │  │  ├─ Midi/MidiCore.cs           Instrumentos GM, programación de notas, grabador MIDI, cuantizar
 │  │  ├─ Mixing/Mixing.cs           Ley de paneo, búfer circular sin bloqueos, tempo, metrónomo
-│  │  └─ Project/ProjectModel.cs    Proyecto, pistas, clips y notas (.ondaproj en JSON)
+│  │  └─ Project/ProjectModel.cs    Proyecto, pistas, clips y notas (.onda en JSON)
 │  ├─ OndaStudio.Audio/           Motor de audio (NAudio 3)
 │  │  ├─ Engine/AudioEngine.cs      Mezcla, transporte, lectura desde disco, grabación compensada
 │  │  ├─ Engine/EngineParts.cs      Mapa reloj↔línea de tiempo, lector de pistas, escritor de tomas
@@ -35,15 +35,35 @@ OndaStudio/
 │  │  ├─ Midi/                      Sintetizadores (SoundFont e integrado), teclados MIDI, archivos .mid
 │  │  └─ DeviceCatalog.cs, Engine/RecordingFiles.cs, Engine/PeakMeter.cs
 │  └─ OndaStudio.App/             Interfaz WinUI 3
-│     ├─ MainWindow.xaml(.cs)       Pistas, línea de tiempo, panel lateral y transporte
+│     ├─ MainWindow.xaml(.cs)       Transporte, zoom, vistas y diálogos
 │     ├─ ViewModels/                Ventana principal y pistas (MVVM)
-│     ├─ Controls/                  Línea de tiempo, editor de notas (piano roll) y medidores con Win2D
+│     ├─ Controls/                  Línea de tiempo, editor de onda, cabeceras, panel lateral, piano roll y medidores
 │     └─ Services/                  Preferencias, registro, autoprueba, captura de pantalla
 ├─ tools/                          ffmpeg.exe y ffprobe.exe (conversión de formatos)
 └─ tests/OndaStudio.Tests/        Pruebas xUnit (núcleo, motor, edición, MIDI, hardware opcional)
 ```
 
-## Fases
+## Onda Studio 2.0
+
+El plan por fases está en [PLAN_V2.md](PLAN_V2.md). La fase 1 trae:
+
+- **Dos vistas** (arriba a la izquierda o **F12**): multipista y edición de onda. Doble clic en
+  un clip de audio abre su onda.
+- **Barra compacta**: inicio, detener, reproducir, pausa, bucle y grabar; zoom horizontal,
+  vertical, a la selección y ver todo; reloj grande y medidores del master.
+- **Pistas compactas** con R, S, M, FX y candado siempre a la vista, y pestañas **Vol**,
+  **EQ** (tres bandas por pista, en vivo y al exportar) y **Bus**.
+- **Panel lateral**: Archivos (con filtros, Auto-Play y arrastrar a una pista), Efectos y
+  Favoritos.
+- **Directo sobre el clip**: tiradores de fundido en las esquinas (clic derecho: lineal,
+  logarítmica, exponencial o en S) y línea de ganancia arrastrable (Mayús: fino), con aviso de
+  saturación. Doble clic en un control o valor para teclearlo.
+- **Proyectos `.onda`**: los `.ondaproj` se abren y se convierten, conservando el original.
+  *Guardar como* copia el proyecto con sus archivos.
+
+El resto de este documento describe la base (versión 1).
+
+## Fases de la versión 1
 
 | Fase | Contenido | Estado |
 |---|---|---|
@@ -165,7 +185,7 @@ OndaStudio/
 ## Fase 2: qué hace
 
 **Proyectos**
-- Cada proyecto es una carpeta con su archivo `.ondaproj` y una subcarpeta `Audio`.
+- Cada proyecto es una carpeta con su archivo `.onda` y una subcarpeta `Audio`.
   Se guarda solo y se vuelve a abrir el último al iniciar la app.
 - Si la app se cierra de golpe mientras graba, al abrir el proyecto la toma se repara y
   vuelve a su pista, en el punto donde empezó la grabación.
@@ -230,7 +250,9 @@ OndaStudio/
 | Dividir · duplicar · silenciar · eliminar | S · Ctrl+D · M · Supr |
 | Deshacer · rehacer | Ctrl+Z · Ctrl+Y |
 | Agregar pista mono · MIDI | Ctrl+T · Ctrl+Mayús+T |
-| Editor de notas | E o doble clic en el clip |
+| Editor de notas | E o doble clic en el clip MIDI |
+| Multipista / edición de onda | F12 |
+| Guardar · guardar como | Ctrl+S · Ctrl+Mayús+S |
 | Acercar / alejar · ver todo | + / − · F |
 | Proyecto nuevo / abrir · importar · exportar | Ctrl+N / Ctrl+O · Ctrl+I · Ctrl+E |
 | Todos los atajos | F1 |
@@ -241,7 +263,7 @@ OndaStudio/
 dotnet test tests/OndaStudio.Tests
 ```
 
-67 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
+79 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
 posiciones conocidas suena por la salida simulada, vuelve por la entrada con latencias de
 45 ms y 150 ms, y se graba en otra pista. Los impulsos grabados deben caer en la misma
 muestra que los originales. Las de MIDI comprueban que una nota tocada se coloca en la
@@ -254,7 +276,7 @@ Prueba opcional con tu salida real (envía silencio, no suena nada):
 $env:ONDA_HW_TESTS = "1"; dotnet test tests/OndaStudio.Tests --filter HardwareSmokeTests
 ```
 
-Autoprueba de la app real con el dispositivo simulado (56 comprobaciones). Graba una guía
+Autoprueba de la app real con el dispositivo simulado (73 comprobaciones). Graba una guía
 con conteo previo, graba otra pista encima y mide la alineación. Después prueba la mezcla,
 las ediciones y la exportación, las flechas, los presets, MIDI en vivo y grabado, el editor
 de notas y los archivos .mid, y vuelve a abrir el proyecto. No abre el micrófono ni los

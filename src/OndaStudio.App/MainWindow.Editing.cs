@@ -45,7 +45,7 @@ public sealed partial class MainWindow
 
     private async void Effects_Click(object sender, RoutedEventArgs e) => await ShowEffectsAsync();
 
-    public async Task ShowEffectsAsync()
+    public async Task ShowEffectsAsync(bool allSelected = false)
     {
         if (!ViewModel.CanEditAudioClip || ViewModel.SelectedClip is not { } clip) return;
         ViewModel.StopPlayback();
@@ -55,6 +55,13 @@ public sealed partial class MainWindow
         var fadeIn = Number("Fundido de entrada (segundos)", (double)data.FadeIn / ViewModel.Project.SampleRate, 0, duration, 0.01);
         var fadeOut = Number("Fundido de salida (segundos)", (double)data.FadeOut / ViewModel.Project.SampleRate, 0, duration, 0.01);
         var invert = new CheckBox { Content = "Invertir polaridad", IsChecked = data.Invert };
+        static ComboBox CurveBox(string header, FadeCurve value) => new()
+        {
+            Header = header, HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemsSource = Controls.ClipShapes.Curves.Select(c => c.Name).ToList(), SelectedIndex = (int)value,
+        };
+        var curveIn = CurveBox("Forma de la entrada", data.FadeInCurve);
+        var curveOut = CurveBox("Forma de la salida", data.FadeOutCurve);
         var low = Number("Graves · 120 Hz (dB)", data.LowDb, -18, 18);
         var mid = Number("Medios · 1 kHz (dB)", data.MidDb, -18, 18);
         var high = Number("Agudos · 8 kHz (dB)", data.HighDb, -18, 18);
@@ -64,7 +71,7 @@ public sealed partial class MainWindow
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         grid.ColumnDefinitions.Add(new ColumnDefinition());
-        var controls = new FrameworkElement[] { gain, invert, fadeIn, fadeOut, low, mid, high, compressor, threshold, ratio };
+        var controls = new FrameworkElement[] { gain, invert, fadeIn, fadeOut, curveIn, curveOut, low, mid, high, compressor, threshold, ratio };
         for (int i = 0; i < controls.Length; i++)
         {
             if (i % 2 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -150,7 +157,9 @@ public sealed partial class MainWindow
         data.GainDb = Value(gain); data.Invert = invert.IsChecked == true;
         data.LowDb = Value(low); data.MidDb = Value(mid); data.HighDb = Value(high);
         data.Compressor = compressor.IsChecked == true; data.ThresholdDb = Value(threshold, -18); data.Ratio = Value(ratio, 4);
-        ViewModel.ApplyEffects(data, Value(fadeIn), Value(fadeOut));
+        data.FadeInCurve = (FadeCurve)Math.Max(0, curveIn.SelectedIndex);
+        data.FadeOutCurve = (FadeCurve)Math.Max(0, curveOut.SelectedIndex);
+        ViewModel.ApplyEffects(data, Value(fadeIn), Value(fadeOut), allSelected);
     }
 
     private async void Normalize_Click(object sender, RoutedEventArgs e) => await ViewModel.NormalizeAsync();
@@ -200,6 +209,7 @@ public sealed partial class MainWindow
         var text = new TextBlock { Width = 460, TextWrapping = TextWrapping.Wrap, Text =
             "1. Importa WAV, MP3, FLAC, OGG o M4A, o arrastra un archivo a una pista. Se convierte a la frecuencia del proyecto.\n\n" +
             "2. Haz clic en un clip para seleccionarlo. Arrástralo para moverlo y arrastra sus bordes para recortarlo. «Ajustar» alinea los movimientos con los tiempos.\n\n" +
+            "Directo sobre el clip: los cuadros de las esquinas superiores crean fundidos (clic derecho sobre la curva elige la forma) y la línea amarilla sube o baja la ganancia (Mayús: fino; doble clic: teclear). Doble clic en el clip o F12 abre la vista de edición de onda.\n\n" +
             "3. Sitúa el cursor y pulsa S para dividir. Ctrl+D duplica; Supr elimina; Ctrl+X/C/V corta, copia y pega. Ctrl+Z/Y deshace y rehace hasta 50 ediciones.\n\n" +
             "4. «Efectos» abre amplificación, fundidos, inversión de polaridad, ecualizador y compresor. «Editar» incluye normalización y silencio del clip.\n\n" +
             "5. Mayús + arrastrar sobre la regla selecciona un intervalo. «Bucle» lo repite y «Exportar» permite guardar ese intervalo o la mezcla completa.\n\n" +

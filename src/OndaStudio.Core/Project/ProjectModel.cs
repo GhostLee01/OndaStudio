@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace OndaStudio.Core.Project;
 
-/// <summary>Proyecto multipista. Se guarda como JSON (.ondaproj) junto a su carpeta Audio.</summary>
+/// <summary>Proyecto multipista. Se guarda como JSON (.onda) junto a su carpeta Audio.</summary>
 public sealed class ProjectData
 {
     public int FormatVersion { get; set; } = 1;
@@ -17,7 +17,23 @@ public sealed class ProjectData
     public int CountInBars { get; set; } = 1;
     public long Cursor { get; set; }
     public List<TrackData> Tracks { get; set; } = [];
+
+    /// <summary>Archivos incorporados al proyecto (estén o no colocados en una pista).</summary>
+    public List<MediaItem> Media { get; set; } = [];
 }
+
+public enum MediaKind { Audio, Midi, Video }
+
+/// <summary>Un archivo de la lista del proyecto; la ruta es relativa a su carpeta.</summary>
+public sealed class MediaItem
+{
+    public string File { get; set; } = "";
+    public string Name { get; set; } = "";
+    public MediaKind Kind { get; set; }
+}
+
+/// <summary>Forma de la curva de un fundido.</summary>
+public enum FadeCurve { Linear, Logarithmic, Exponential, SCurve }
 
 public sealed class TrackData
 {
@@ -45,6 +61,14 @@ public sealed class TrackData
 
     /// <summary>Instrumento General MIDI (0–127) de una pista MIDI.</summary>
     public int Program { get; set; }
+
+    /// <summary>Bloqueada: sus clips no se pueden cambiar ni se graba encima.</summary>
+    public bool Locked { get; set; }
+
+    /// <summary>Ecualizador de pista en dB: graves, medios y agudos.</summary>
+    public double LowDb { get; set; }
+    public double MidDb { get; set; }
+    public double HighDb { get; set; }
 
     /// <summary>Pista MIDI de batería (canal 10 de General MIDI).</summary>
     public bool Drums { get; set; }
@@ -76,6 +100,8 @@ public sealed class ClipData
     public bool Invert { get; set; }
     public long FadeIn { get; set; }
     public long FadeOut { get; set; }
+    public FadeCurve FadeInCurve { get; set; }
+    public FadeCurve FadeOutCurve { get; set; }
     public long EnvelopeOffset { get; set; }
     public long EnvelopeLength { get; set; }
     public double LowDb { get; set; }
@@ -108,11 +134,14 @@ public sealed class ClipData
 
 public static class ProjectStore
 {
-    public const string Extension = ".ondaproj";
+    public const string Extension = ".onda";
+
+    /// <summary>Extensión de Onda Studio 1.x: se sigue pudiendo abrir.</summary>
+    public const string LegacyExtension = ".ondaproj";
     public const string AudioFolderName = "Audio";
 
-    /// <summary>Versión del formato: 1 grabación, 2 edición y efectos, 3 MIDI.</summary>
-    public const int CurrentVersion = 3;
+    /// <summary>Versión del formato: 1 grabación, 2 edición y efectos, 3 MIDI, 4 Onda Studio 2.0.</summary>
+    public const int CurrentVersion = 4;
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
@@ -148,6 +177,8 @@ public static class ProjectStore
         project.Bpm = Math.Clamp(project.Bpm, 20, 300);
         project.BeatsPerBar = Math.Clamp(project.BeatsPerBar, 1, 16);
         project.Tracks ??= [];
+        project.Media ??= [];
+        project.Media.RemoveAll(m => m is null || string.IsNullOrWhiteSpace(m.File));
         if (project.FormatVersion is < 1 or > CurrentVersion) throw new InvalidDataException("Versión de proyecto no compatible.");
         project.BeatUnit = project.BeatUnit is 2 or 4 or 8 or 16 ? project.BeatUnit : 4;
         project.CountInBars = Math.Clamp(project.CountInBars, 0, 2);
@@ -161,6 +192,7 @@ public static class ProjectStore
             t.VolumeDb = Math.Clamp(t.VolumeDb, -60, 6);
             t.Pan = Math.Clamp(t.Pan, -1, 1);
             t.Program = Math.Clamp(t.Program, 0, 127);
+            t.LowDb = Math.Clamp(t.LowDb, -18, 18); t.MidDb = Math.Clamp(t.MidDb, -18, 18); t.HighDb = Math.Clamp(t.HighDb, -18, 18);
             if (t.IsMidi) t.Channels = 2;
             t.Clips ??= [];
             foreach (var c in t.Clips)
@@ -171,6 +203,8 @@ public static class ProjectStore
                 c.LowDb = Math.Clamp(c.LowDb, -18, 18); c.MidDb = Math.Clamp(c.MidDb, -18, 18); c.HighDb = Math.Clamp(c.HighDb, -18, 18);
                 c.ThresholdDb = Math.Clamp(c.ThresholdDb, -60, 0); c.Ratio = Math.Clamp(c.Ratio, 1, 20);
                 c.FadeIn = Math.Max(0, c.FadeIn); c.FadeOut = Math.Max(0, c.FadeOut);
+                if (!Enum.IsDefined(c.FadeInCurve)) c.FadeInCurve = FadeCurve.Linear;
+                if (!Enum.IsDefined(c.FadeOutCurve)) c.FadeOutCurve = FadeCurve.Linear;
                 if (t.IsMidi) c.Notes ??= [];
                 else c.Notes = null;
                 if (c.Notes is { } notes)
@@ -186,6 +220,31 @@ public static class ProjectStore
             }
         }
         return project;
+    }
+
+    public static bool IsProjectFile(string path) =>
+        Path.GetExtension(path) is var e && (e.Equals(Extension, StringComparison.OrdinalIgnoreCase) || e.Equals(LegacyExtension, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// «Guardar como»: crea otro proyecto (carpeta nueva en <paramref name="parentFolder"/>) y copia los archivos
+    /// que usa. El proyecto de origen no se toca. Devuelve la ruta del .onda nuevo.
+    /// </summary>
+    public static string SaveAs(ProjectData project, string sourcePath, string parentFolder, string name)
+    {
+        var copy = JsonSerializer.Deserialize<ProjectData>(JsonSerializer.Serialize(project, Options), Options)!;
+        copy.FormatVersion = CurrentVersion;
+        string path = CreateNew(parentFolder, name, copy);
+        var files = copy.Tracks.SelectMany(t => t.Clips).Select(c => c.File).Concat(copy.Media.Select(m => m.File))
+            .Where(f => !string.IsNullOrEmpty(f) && !Path.IsPathRooted(f)).Distinct(StringComparer.OrdinalIgnoreCase);
+        string root = FolderOf(path) + Path.DirectorySeparatorChar;
+        foreach (string relative in files)
+        {
+            string from = Resolve(sourcePath, relative), to = Resolve(path, relative);
+            if (!File.Exists(from) || !to.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(to)!);
+            File.Copy(from, to, overwrite: false);
+        }
+        return path;
     }
 
     /// <summary>Guarda de forma atómica (archivo temporal + reemplazo): un corte nunca deja el proyecto a medias.</summary>

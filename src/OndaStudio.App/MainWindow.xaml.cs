@@ -66,6 +66,7 @@ public sealed partial class MainWindow : Window
         ViewModel.PropertyChanged += OnViewModelChanged;
         CompositionTarget.Rendering += OnRendering;
         AppWindow.Closing += OnClosing;
+        InitializeV2();
         Root.Loaded += async (_, _) =>
         {
             UpdateTitleBarRegions();
@@ -150,8 +151,8 @@ public sealed partial class MainWindow : Window
     /// <summary>En ventanas angostas los desplegables de la derecha muestran solo su ícono (el detalle sigue en su información).</summary>
     private void ApplyCompactLayout(double width)
     {
-        RecordingSummaryPanel.Visibility = width < 1440 ? Visibility.Collapsed : Visibility.Visible;
-        AudioSummaryPanel.Visibility = width < 1180 ? Visibility.Collapsed : Visibility.Visible;
+        RecordingSummaryPanel.Visibility = width < 1500 ? Visibility.Collapsed : Visibility.Visible;
+        AudioSummaryPanel.Visibility = width < 1360 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     public MainViewModel ViewModel { get; }
@@ -161,7 +162,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Se completa cuando el proyecto inicial está cargado (lo usa la autoprueba).</summary>
     public TaskCompletionSource Initialized { get; } = new();
 
-    public void ZoomFit() => _timeline.Fit();
+    public void ZoomFit() => FitCurrentView();
 
     // ---------- bucle de dibujo ----------
 
@@ -180,7 +181,8 @@ public sealed partial class MainWindow : Window
         {
             // Las ondas se redibujan a 30 fps mientras se graba o se cargan; el cabezal a 60.
             bool lanes = (ViewModel.IsRecording || ViewModel.IsLoadingPeaks) && _frameCount % 2 == 0;
-            _timeline.OnFrame(lanes);
+            if (ViewModel.IsEditorView) WaveEditor.OnFrame();
+            else _timeline.OnFrame(lanes);
             if (ViewModel.IsPianoRollOpen && ViewModel.PlayheadFrame is not null) _pianoRoll.Invalidate();
         }
         if (now - _lastReadout > 0.15)
@@ -193,8 +195,8 @@ public sealed partial class MainWindow : Window
     private void UpdateMeterReadout()
     {
         string text = _meter.AnyClip
-            ? "⚠ saturó · clic para reiniciar"
-            : $"pico L {Decibels.Format(_meter.MaxSeen(0))} · R {Decibels.Format(_meter.MaxSeen(1))}";
+            ? "⚠ saturó (clic)"
+            : $"pico {Decibels.Format(_meter.MaxSeen(0))} · {Decibels.Format(_meter.MaxSeen(1))}";
         if (MeterReadout.Text != text) MeterReadout.Text = text;
         MeterReadout.Foreground = _meter.AnyClip ? new SolidColorBrush(Color.FromArgb(255, 252, 165, 165)) : (Brush)Application.Current.Resources["MutedBrush"];
     }
@@ -245,6 +247,12 @@ public sealed partial class MainWindow : Window
     private void Root_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_dialogOpen || ViewModel.IsBusy) return;
+        if (e.Key == (VirtualKey)123) // F12
+        {
+            ViewModel.ToggleView();
+            e.Handled = true;
+            return;
+        }
         var focused = FocusManager.GetFocusedElement(Content.XamlRoot);
         if (focused is TextBox or NumberBox or ComboBox { IsDropDownOpen: true }) return;
         bool ctrl = IsDown(VirtualKey.Control);
@@ -257,6 +265,13 @@ public sealed partial class MainWindow : Window
         // Con el editor de notas enfocado, sus atajos van primero (Espacio, Ctrl+Z… siguen siendo globales).
         if (ViewModel.IsPianoRollOpen && ReferenceEquals(focused, PianoRollCanvas) && _pianoRoll.HandleKey(e.Key, ctrl, shift))
         {
+            e.Handled = true;
+            return;
+        }
+        // En la vista de edición las teclas que cambian o quitan clips enteros no actúan (evita borrar sin querer).
+        if (ViewModel.IsEditorView && (arrow || e.Key == VirtualKey.Delete || (e.Key == VirtualKey.X && ctrl)))
+        {
+            ViewModel.StatusMessage("Cortar o borrar solo la selección llega en la fase 3. Para quitar el clip, vuelve a la multipista (F12).");
             e.Handled = true;
             return;
         }
@@ -286,11 +301,17 @@ public sealed partial class MainWindow : Window
             case VirtualKey.D when ctrl: ViewModel.DuplicateClip(); break;
             case VirtualKey.E when ctrl: Export_Click(this, new RoutedEventArgs()); break;
             case VirtualKey.S when !ctrl: ViewModel.SplitSelected(); break;
-            case VirtualKey.S when ctrl: ViewModel.SaveNow(); break;
+            case VirtualKey.S when ctrl && shift: SaveAs_Click(this, new RoutedEventArgs()); break;
+            case VirtualKey.S when ctrl: Save_Click(this, new RoutedEventArgs()); break;
             case VirtualKey.M when !ctrl: ViewModel.ToggleClipMute(); break;
             case VirtualKey.Delete: ViewModel.DeleteClip(); break;
             case VirtualKey.L when !ctrl: ViewModel.LoopEnabled = !ViewModel.LoopEnabled; break;
-            case VirtualKey.Escape: _timeline.CancelDrag(); ViewModel.SetSelection(0, 0); ViewModel.ClearClipSelection(); break;
+            case VirtualKey.Escape:
+                _timeline.CancelDrag();
+                WaveEditor.Cancel();
+                ViewModel.SetSelection(0, 0);
+                if (!ViewModel.IsEditorView) ViewModel.ClearClipSelection();
+                break;
             case VirtualKey.Space:
                 ViewModel.PlayStop();
                 break;
@@ -307,13 +328,13 @@ public sealed partial class MainWindow : Window
                 ViewModel.GoToEnd();
                 break;
             case VirtualKey.F when !ctrl:
-                _timeline.Fit();
+                FitCurrentView();
                 break;
             case VirtualKey.Add or (VirtualKey)187:
-                _timeline.ZoomIn();
+                ZoomHorizontal(closer: true);
                 break;
             case VirtualKey.Subtract or (VirtualKey)189:
-                _timeline.ZoomOut();
+                ZoomHorizontal(closer: false);
                 break;
             case VirtualKey.N when ctrl:
                 NewProject_Click(this, new RoutedEventArgs());
@@ -349,6 +370,7 @@ public sealed partial class MainWindow : Window
         if (ViewModel.IsRecording) return;
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
         picker.FileTypeFilter.Add(ProjectStore.Extension);
+        picker.FileTypeFilter.Add(ProjectStore.LegacyExtension);
         InitializeWithWindow.Initialize(picker, Handle);
         var file = await picker.PickSingleFileAsync();
         if (file is not null && await ViewModel.LoadProjectAsync(file.Path)) _timeline.Fit();
@@ -473,13 +495,6 @@ public sealed partial class MainWindow : Window
         items.Add(custom);
     }
 
-    private async void DeleteTrack_Click(object sender, RoutedEventArgs e)
-    {
-        var element = sender as FrameworkElement;
-        if ((element?.Tag ?? element?.DataContext) is not TrackViewModel track) return;
-        await ConfirmAndDeleteAsync(track);
-    }
-
     private async void DeleteSelectedTrack_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel.SelectedTrack is { } track) await ConfirmAndDeleteAsync(track);
@@ -488,6 +503,11 @@ public sealed partial class MainWindow : Window
     private async Task ConfirmAndDeleteAsync(TrackViewModel track)
     {
         if (ViewModel.IsRecording) return;
+        if (track.Locked)
+        {
+            ViewModel.StatusMessage("La pista está bloqueada: quita el candado para eliminarla.");
+            return;
+        }
         if (track.Clips.Count > 0)
         {
             var dialog = new ContentDialog
@@ -504,20 +524,6 @@ public sealed partial class MainWindow : Window
         }
         ViewModel.DeleteTrack(track);
     }
-
-    private void TrackHeader_Tapped(object sender, TappedRoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is not TrackViewModel track) return;
-        ViewModel.SelectedTrack = track;
-        // Clic en una parte vacía de la cabecera: las flechas vuelven a mover clips y pistas.
-        if (e.OriginalSource is not (TextBox or Slider or ComboBox or ButtonBase)) OverlayCanvas.Focus(FocusState.Programmatic);
-    }
-
-    private void ZoomIn_Click(object sender, RoutedEventArgs e) => _timeline.ZoomIn();
-
-    private void ZoomOut_Click(object sender, RoutedEventArgs e) => _timeline.ZoomOut();
-
-    private void ZoomFit_Click(object sender, RoutedEventArgs e) => _timeline.Fit();
 
     private async void HowTo_Click(object sender, RoutedEventArgs e)
     {
@@ -572,6 +578,8 @@ public sealed partial class MainWindow : Window
             ("Acercar / alejar", "+ / − o Ctrl+rueda"),
             ("Desplazar en el tiempo", "Mayús+rueda o rueda sobre la regla"),
             ("Ver todo", "F"),
+            ("Multipista / edición de onda", "F12"),
+            ("Guardar · guardar como", "Ctrl+S · Ctrl+Mayús+S"),
             ("Proyecto nuevo / abrir · exportar", "Ctrl+N / Ctrl+O · Ctrl+E"),
             ("Importar audio o MIDI", "Ctrl+I"),
         };
@@ -604,6 +612,13 @@ public sealed partial class MainWindow : Window
 
     private void Root_DragOver(object sender, DragEventArgs e)
     {
+        var data = e.DataView.Properties;
+        if (!ViewModel.IsRecording && (data.ContainsKey(SidePanel.MediaKey) || data.ContainsKey(SidePanel.EffectKey) || data.ContainsKey(SidePanel.PresetKey)))
+        {
+            e.AcceptedOperation = DataPackageOperation.Copy;
+            e.DragUIOverride.Caption = data.ContainsKey(SidePanel.MediaKey) ? "Colocar en la pista" : "Aplicar al clip";
+            return;
+        }
         if (e.DataView.Contains(StandardDataFormats.StorageItems) && !ViewModel.IsRecording)
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
@@ -614,10 +629,11 @@ public sealed partial class MainWindow : Window
     private async void Root_Drop(object sender, DragEventArgs e)
     {
         if (!ViewModel.CanEdit) return;
+        if (await DropFromPanelAsync(e)) return;
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
         var items = await e.DataView.GetStorageItemsAsync();
         var files = items.OfType<StorageFile>().ToList();
-        var project = files.FirstOrDefault(f => f.FileType.Equals(ProjectStore.Extension, StringComparison.OrdinalIgnoreCase));
+        var project = files.FirstOrDefault(f => ProjectStore.IsProjectFile(f.Path));
         if (project is not null)
         {
             if (await ViewModel.LoadProjectAsync(project.Path)) _timeline.Fit();
@@ -630,6 +646,9 @@ public sealed partial class MainWindow : Window
         }
         var known = Audio.Files.AudioFiles.Extensions.Concat(Audio.Midi.MidiFiles.Extensions).ToArray();
         var media = files.Where(f => known.Contains(f.FileType, StringComparer.OrdinalIgnoreCase)).ToList();
+        var videos = files.Where(f => MediaExtensions.Contains(f.FileType, StringComparer.OrdinalIgnoreCase) && !media.Contains(f)).ToList();
+        foreach (var video in videos) await ViewModel.AddMediaAsync(video.Path);
+        if (media.Count == 0 && videos.Count > 0) return;
         if (media.Count == 0)
         {
             ViewModel.ShowMessage("Formato no admitido", "Importa WAV, MP3, FLAC, OGG, M4A o MIDI (.mid). Un SoundFont (.sf2) cambia el sonido de las pistas MIDI.", InfoBarSeverity.Informational);
@@ -639,6 +658,47 @@ public sealed partial class MainWindow : Window
         var target = _timeline.DropTarget(point);
         foreach (var file in media) await ImportAnyAsync(file.Path, target.Track, target.Frame);
         _timeline.Fit();
+    }
+
+    /// <summary>Soltar algo arrastrado desde el panel lateral.</summary>
+    private async Task<bool> DropFromPanelAsync(DragEventArgs e)
+    {
+        var data = e.DataView.Properties;
+        bool multitrack = !ViewModel.IsEditorView;
+        var point = e.GetPosition(OverlayCanvas);
+        if (data.TryGetValue(SidePanel.MediaKey, out object? media) && media is string path)
+        {
+            if (multitrack && Side.Find(path) is { } entry)
+            {
+                var target = _timeline.DropTarget(point);
+                // Sobre la cabecera: en esa pista, en el cursor.
+                var track = target.Track ?? _timeline.HitClip(point).Track;
+                await ViewModel.PlaceMediaAsync(entry, track, target.Frame);
+            }
+            return true;
+        }
+        var clip = multitrack ? _timeline.HitClip(point).Clip : ViewModel.EditorClip;
+        // Soltar sobre la cabecera o un hueco de la pista: va a su primer clip de audio.
+        if (clip is null && multitrack) clip = _timeline.HitClip(point).Track?.Clips.FirstOrDefault(c => !c.IsMidi);
+        if (data.TryGetValue(SidePanel.EffectKey, out object? effect) && effect is string id)
+        {
+            if (clip is not null) await ApplyEffectAsync(id, clip);
+            return true;
+        }
+        if (data.TryGetValue(SidePanel.PresetKey, out object? preset) && preset is string name)
+        {
+            if (clip is { IsMidi: false } && ViewModel.TrackOf(clip) is { } owner && ViewModel.Presets.FirstOrDefault(p => p.Name == name) is { } found)
+            {
+                if (!ViewModel.IsClipSelected(clip.Data.Id))
+                {
+                    ViewModel.ClearClipSelection();
+                    ViewModel.SelectClip(owner, clip);
+                }
+                ViewModel.ApplyPreset(found);
+            }
+            return true;
+        }
+        return false;
     }
 
     // ---------- cierre ----------

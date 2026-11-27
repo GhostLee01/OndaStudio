@@ -20,8 +20,8 @@ public sealed record DeviceOption(string Id, string Name, int Channels);
 /// <summary>Estado y acciones de la ventana principal (Fase 2: multipista y metrónomo).</summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
-    /// <summary>Alto de cada pista en pantalla (debe coincidir con la plantilla XAML).</summary>
-    public const double TrackHeight = 172;
+    /// <summary>Alto inicial de cada pista (compacto: caben 6–8 en pantalla).</summary>
+    public const double TrackHeight = 80;
 
     public static readonly int[] Rates = [44100, 48000, 88200, 96000, 176400, 192000];
     public static readonly double[] Buffers = [2, 3, 5, 10, 20, 50];
@@ -748,7 +748,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // ---------- pistas ----------
 
     private TrackViewModel CreateTrackViewModel(TrackData data) =>
-        new(data, ProjectChanged, OnArmChanged) { LaneHeight = LaneHeight, InstrumentChanged = _ => SyncEngineTracks() };
+        new(data, ProjectChanged, OnArmChanged) { LaneHeight = LaneHeight, Tab = TrackTab, LockChanged = OnLockChanged, InstrumentChanged = _ => SyncEngineTracks() };
 
     /// <summary>Vista de un clip: los de audio apuntan a su archivo; los MIDI no tienen archivo.</summary>
     private ClipView ClipViewFor(ClipData clip, string projectPath) =>
@@ -779,6 +779,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public void DeleteTrack(TrackViewModel track)
     {
         if (!CanEdit) return;
+        if (track.Locked)
+        {
+            StatusText = LockedMessage;
+            return;
+        }
         string before = OndaStudio.Core.Editing.EditHistory.Snapshot(Project);
         Project.Tracks.Remove(track.Data);
         Tracks.Remove(track);
@@ -904,6 +909,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             // Ninguna pista armada: se arma sola la seleccionada (o se crea una) para que «Grabar» simplemente grabe.
             var target = SelectedTrack ?? Tracks.FirstOrDefault();
+            if (target is { Locked: true })
+            {
+                StatusText = LockedMessage;
+                return;
+            }
             if (target is null)
             {
                 AddTrack(1);
@@ -1063,10 +1073,24 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (ProjectPath is not null) SaveNow();
         ProjectData data;
         List<string> recovered;
+        // Un .ondaproj de la versión anterior se pasa a .onda (el original se conserva).
+        string? upgradedFrom = null;
+        if (path.EndsWith(ProjectStore.LegacyExtension, StringComparison.OrdinalIgnoreCase))
+        {
+            string modern = Path.ChangeExtension(path, ProjectStore.Extension);
+            if (File.Exists(modern)) path = modern;
+            else upgradedFrom = path;
+        }
         try
         {
             data = ProjectStore.Load(path);
             recovered = RecoverTakes(path, data);
+            data.FormatVersion = ProjectStore.CurrentVersion;
+            if (upgradedFrom is not null)
+            {
+                path = Path.ChangeExtension(upgradedFrom, ProjectStore.Extension);
+                ProjectStore.Save(data, path);
+            }
         }
         catch (Exception ex)
         {
@@ -1116,7 +1140,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         OpenEngine();
         SelectedTrack = Tracks.FirstOrDefault();
-        StatusText = $"Proyecto «{data.Name}» · {data.SampleRate / 1000.0:0.#} kHz";
+        _editorClipId = null;
+        if (IsEditorView) ShowMultitrack();
+        MediaChanged?.Invoke();
+        StatusText = upgradedFrom is null
+            ? $"Proyecto «{data.Name}» · {data.SampleRate / 1000.0:0.#} kHz"
+            : $"Proyecto «{data.Name}» convertido a {ProjectStore.Extension} (el archivo anterior se conservó)";
         if (recovered.Count > 0)
         {
             SaveNow();
@@ -1177,6 +1206,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (_suppress || ProjectPath is null) return;
         _saveTimer.Stop();
         _saveTimer.Start();
+        // Los botones M y S cambian la mezcla directamente: se vuelve a aplicar el aislamiento del editor.
+        if (IsEditorView) ApplyEditorSolo();
     }
 
     public void SaveNow()
