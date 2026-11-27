@@ -44,11 +44,14 @@ public sealed partial class TrackHeader : UserControl
         ColorBar.Fill = track.ColorBrush;
         KindItem.Text = track.ChannelsLabel;
         ToolTipService.SetToolTip(ArmButton, track.ArmToolTip);
+        ToolTipService.SetToolTip(MonitorButton, track.MonitorToolTip);
+        MonitorButton.IsEnabled = track.IsAudio;
         InputCombo.Visibility = track.IsAudio ? Visibility.Visible : Visibility.Collapsed;
         InstrumentCombo.Visibility = track.IsMidi ? Visibility.Visible : Visibility.Collapsed;
 
         Bind(NameBox, TextBox.TextProperty, nameof(TrackViewModel.Name), BindingMode.OneWay);
         Bind(ArmButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.Armed));
+        Bind(MonitorButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.Monitoring));
         Bind(SoloButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.Solo));
         Bind(MuteButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.Mute));
         Bind(LockButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.Locked));

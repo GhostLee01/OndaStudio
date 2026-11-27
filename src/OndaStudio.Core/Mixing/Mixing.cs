@@ -73,6 +73,15 @@ public sealed class SpscRing
         return n;
     }
 
+    /// <summary>Descarta hasta <paramref name="count"/> muestras sin copiarlas (lo usa el consumidor).</summary>
+    public int Skip(int count)
+    {
+        long r = _read;
+        int n = Math.Min((int)(Volatile.Read(ref _write) - r), Math.Max(0, count));
+        Volatile.Write(ref _read, r + n);
+        return n;
+    }
+
     /// <summary>Vacía el búfer. Solo con productor y consumidor detenidos.</summary>
     public void Reset()
     {

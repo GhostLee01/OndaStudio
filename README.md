@@ -61,6 +61,22 @@ El plan por fases está en [PLAN_V2.md](PLAN_V2.md). La fase 1 trae:
 - **Proyectos `.onda`**: los `.ondaproj` se abren y se convierten, conservando el original.
   *Guardar como* copia el proyecto con sus archivos.
 
+La fase 2 está en curso. Ya está el bloque 1:
+
+- **Monitoreo de entrada** (botón de audífonos de cada pista de audio): oyes el micrófono a
+  través de la pista, con su EQ, volumen, paneo, M y S, parado, reproduciendo o grabando. Usa
+  audífonos para evitar el acople. No se guarda con el proyecto: al abrirlo, el micrófono no
+  suena de golpe.
+- En **ASIO** la entrada se oye en el mismo ciclo del driver, sin retraso extra. En **WASAPI**
+  (entrada y salida separadas) se guarda un colchón de un búfer de entrada y se corrige solo si
+  los relojes se separan.
+- **Latencia en la barra de estado** (abajo a la derecha): salida, entrada + salida, o
+  «Monitoreo» con lo que tarda tu voz en llegar a los audífonos. Pasa el ratón para ver el
+  detalle.
+- **Búfer automático**: empieza en el mínimo del dispositivo y sube un escalón si hay varios
+  cortes seguidos. El tamaño encontrado se recuerda para ese equipo.
+- El botón **Audio** de la barra vuelve a abrir los ajustes de audio, grabación y MIDI.
+
 El resto de este documento describe la base (versión 1).
 
 ## Fases de la versión 1
@@ -263,7 +279,7 @@ El resto de este documento describe la base (versión 1).
 dotnet test tests/OndaStudio.Tests
 ```
 
-79 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
+93 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
 posiciones conocidas suena por la salida simulada, vuelve por la entrada con latencias de
 45 ms y 150 ms, y se graba en otra pista. Los impulsos grabados deben caer en la misma
 muestra que los originales. Las de MIDI comprueban que una nota tocada se coloca en la
@@ -276,7 +292,7 @@ Prueba opcional con tu salida real (envía silencio, no suena nada):
 $env:ONDA_HW_TESTS = "1"; dotnet test tests/OndaStudio.Tests --filter HardwareSmokeTests
 ```
 
-Autoprueba de la app real con el dispositivo simulado (73 comprobaciones). Graba una guía
+Autoprueba de la app real con el dispositivo simulado (82 comprobaciones). Graba una guía
 con conteo previo, graba otra pista encima y mide la alineación. Después prueba la mezcla,
 las ediciones y la exportación, las flechas, los presets, MIDI en vivo y grabado, el editor
 de notas y los archivos .mid, y vuelve a abrir el proyecto. No abre el micrófono ni los
@@ -288,9 +304,9 @@ teclados MIDI y no cambia tus preferencias:
 
 ## Notas
 
-- Todavía no hay monitoreo de la entrada por software (escucharte a través de la app).
-  Si tu micrófono o interfaz tiene salida de audífonos con monitoreo directo, como el
-  Yeti, úsala: no tiene latencia.
+- El monitoreo por software siempre tiene algo de latencia (la de la barra de estado). Si tu
+  micrófono o interfaz tiene salida de audífonos con monitoreo directo, como el Yeti, esa no
+  tiene latencia: en ese caso deja apagado el botón de audífonos de la pista.
 - La frecuencia del proyecto se elige antes de la primera grabación (las notas MIDI se
   guardan en muestras, así que también la fijan).
 - `tools/ffmpeg.exe` y `tools/ffprobe.exe` (compilación «essentials» de gyan.dev, licencia

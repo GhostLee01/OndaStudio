@@ -58,6 +58,11 @@ public sealed class AudioEngine : IDisposable
     private readonly record struct LiveMidi(string? TrackId, int Status, int Data1, int Data2);
     private sealed record LoopRange(long Start, long End);
     private volatile LoopRange? _loop;
+    private volatile InputMonitor? _monitor;
+    private bool _sameCycleInput;
+    private float[] _monitorBlock = new float[16384];
+    private bool _monitorLive;
+    private int _monitorChannels;
     public bool LoopEnabled => _loop is not null;
 
     public void SetLoop(long start, long end, bool enabled)
@@ -124,6 +129,22 @@ public sealed class AudioEngine : IDisposable
     public int Corrections => Volatile.Read(ref _corrections);
     public int InputDiscontinuities => _input?.Discontinuities ?? 0;
     public int RecordingOverruns => _recording?.Writers.Sum(w => w.Overruns) ?? 0;
+
+    /// <summary>Cortes de la salida (el equipo no llegó a tiempo con el búfer actual).</summary>
+    public int OutputGlitches => _output?.Glitches ?? 0;
+
+    /// <summary>Monitoreo de entrada: huecos (la entrada no llegó a tiempo) y recortes (se tiró lo sobrante).</summary>
+    public int MonitorDropouts => _monitor?.Dropouts ?? 0;
+
+    public int MonitorTrims => _monitor?.Trims ?? 0;
+
+    /// <summary>
+    /// Lo que tarda la voz en llegar a los audífonos al monitorear: entrada + salida + lo que espera en el anillo.
+    /// 0 si la entrada está apagada.
+    /// </summary>
+    public double MonitorLatencyMs => _inputEnabled && _monitor is { } m
+        ? InputLatencyMs + OutputLatencyMs + m.ExtraFrames * 1000.0 / SampleRate
+        : 0;
 
     /// <summary>Tomas en curso (para dibujarlas mientras se graba).</summary>
     public IReadOnlyList<TakeWriter> ActiveTakes => _recording?.Writers ?? [];
@@ -291,6 +312,12 @@ public sealed class AudioEngine : IDisposable
         _input = input;
         _inputIsDevice = isDevice;
         InputMeter = new PeakMeter(Math.Max(1, input.Channels));
+        // Con entrada y salida en el mismo dispositivo los relojes coinciden: no hace falta colchón.
+        // Con dos dispositivos WASAPI se guarda un búfer de entrada de margen.
+        int cushion = isDevice ? 0 : (int)Math.Ceiling(Math.Max(1, input.LatencyMs) * SampleRate / 1000);
+        _monitor = new InputMonitor(input.Channels, cushion, SampleRate / 2);
+        _sameCycleInput = input is ISameCycleInput;
+        if (input is ISameCycleInput early) early.EarlyData += OnEarlyInput;
         input.Data += OnInputData;
         input.Stopped += OnDeviceStopped;
     }
@@ -301,8 +328,10 @@ public sealed class AudioEngine : IDisposable
         if (input is null) return;
         input.Data -= OnInputData;
         input.Stopped -= OnDeviceStopped;
+        if (input is ISameCycleInput early) early.EarlyData -= OnEarlyInput;
         if (!_inputIsDevice) input.Dispose();
         _input = null;
+        _monitor = null;
         InputMeter = null;
     }
 
@@ -439,19 +468,6 @@ public sealed class AudioEngine : IDisposable
             var tracks = _tracks;
             int frames = stereo.Length / 2;
             DrainLiveMidi(tracks);
-            if (!_playing)
-            {
-                if (_wasPlaying)
-                {
-                    _wasPlaying = false;
-                    foreach (var t in tracks) t.Midi?.Stop();
-                }
-                RenderIdleMidi(tracks, stereo, frames);
-                MasterMeter.Process(stereo);
-                return;
-            }
-            _wasPlaying = true;
-            long position = Interlocked.Read(ref _position);
             bool anySolo = false;
             foreach (var t in tracks)
             {
@@ -461,6 +477,21 @@ public sealed class AudioEngine : IDisposable
                     break;
                 }
             }
+            PrepareMonitor(tracks, frames);
+            if (!_playing)
+            {
+                if (_wasPlaying)
+                {
+                    _wasPlaying = false;
+                    foreach (var t in tracks) t.Midi?.Stop();
+                }
+                RenderIdleMidi(tracks, stereo, frames);
+                RenderIdleMonitor(tracks, stereo, frames, anySolo);
+                MasterMeter.Process(stereo);
+                return;
+            }
+            _wasPlaying = true;
+            long position = Interlocked.Read(ref _position);
             var rec = _recording;
             var loop = _loop;
             int done = 0;
@@ -469,7 +500,7 @@ public sealed class AudioEngine : IDisposable
             {
                 int count = loop is null ? frames - done : (int)Math.Min(frames - done, loop.End - position);
                 var segment = stereo.Slice(done * 2, count * 2);
-                foreach (var t in tracks) MixTrack(t, segment, count, anySolo, position, rec);
+                foreach (var t in tracks) MixTrack(t, segment, count, anySolo, position, rec, done);
                 if (_metronomeEnabled) Metronome.Render(segment, position, _metronomeVolume);
                 else if (rec is not null && position < rec.PunchIn)
                     Metronome.Render(segment[..((int)Math.Min(count, rec.PunchIn - position) * 2)], position, _metronomeVolume);
@@ -488,7 +519,7 @@ public sealed class AudioEngine : IDisposable
         _streamerWake.Set();
     }
 
-    private void MixTrack(TrackPlayback track, Span<float> stereo, int frames, bool anySolo, long position, Recording? rec)
+    private void MixTrack(TrackPlayback track, Span<float> stereo, int frames, bool anySolo, long position, Recording? rec, int blockOffset)
     {
         int channels = track.Channels;
         int n = frames * channels;
@@ -511,6 +542,8 @@ public sealed class AudioEngine : IDisposable
             }
             if (replaceFrom < position + frames)
                 buffer[((int)Math.Clamp(replaceFrom - position, 0, frames) * channels)..].Clear();
+            if (_monitorLive && track.Mix.Monitor)
+                InputMonitor.AddInput(_monitorBlock, _monitorChannels, blockOffset, buffer, channels, frames, track.Mix.Input);
         }
 
         var mix = track.Mix;
@@ -567,6 +600,50 @@ public sealed class AudioEngine : IDisposable
             var buffer = _trackBuffer.AsSpan(0, n);
             RenderSynth(midi, buffer, frames, -1);
             if (!t.Mix.Mute) MixInto(t, stereo, buffer, frames);
+        }
+    }
+
+    /// <summary>
+    /// Lee de una vez el bloque de entrada que se escuchará en este ciclo (si alguna pista de audio monitorea).
+    /// Cada pista toma después sus canales.
+    /// </summary>
+    private void PrepareMonitor(TrackPlayback[] tracks, int frames)
+    {
+        _monitorLive = false;
+        var monitor = _monitor;
+        if (monitor is null || !_inputEnabled) return;
+        bool wanted = false;
+        foreach (var t in tracks)
+        {
+            if (!t.IsMidi && t.Mix.Monitor)
+            {
+                wanted = true;
+                break;
+            }
+        }
+        if (!wanted) return;
+        int n = frames * monitor.Channels;
+        if (_monitorBlock.Length < n) _monitorBlock = new float[n * 2];
+        _monitorChannels = monitor.Channels;
+        _monitorLive = monitor.Read(_monitorBlock.AsSpan(0, n));
+    }
+
+    /// <summary>Con el transporte parado se oye igual la entrada de las pistas que monitorean.</summary>
+    private void RenderIdleMonitor(TrackPlayback[] tracks, Span<float> stereo, int frames, bool anySolo)
+    {
+        if (!_monitorLive) return;
+        foreach (var t in tracks)
+        {
+            var mix = t.Mix;
+            if (t.IsMidi || !mix.Monitor) continue;
+            int channels = t.Channels;
+            int n = frames * channels;
+            if (_trackBuffer.Length < n) _trackBuffer = new float[n * 2];
+            var buffer = _trackBuffer.AsSpan(0, n);
+            buffer.Clear();
+            InputMonitor.AddInput(_monitorBlock, _monitorChannels, 0, buffer, channels, frames, mix.Input);
+            if (mix.Mute || (anySolo && !mix.Solo)) continue;
+            MixInto(t, stereo, buffer, frames);
         }
     }
 
@@ -782,10 +859,17 @@ public sealed class AudioEngine : IDisposable
 
     // ---------- hilo de entrada ----------
 
+    /// <summary>ASIO: la entrada de este ciclo, antes de calcular la salida (solo para escucharla).</summary>
+    private void OnEarlyInput(ReadOnlySpan<float> data, long captureTicks)
+    {
+        if (_inputEnabled) _monitor?.Write(data);
+    }
+
     private void OnInputData(ReadOnlySpan<float> data, long captureTicks)
     {
         if (!_inputEnabled) return;
         InputMeter?.Process(data);
+        if (!_sameCycleInput) _monitor?.Write(data);
         var rec = _recording;
         if (rec is null || rec.Stopping || rec.StopSignaled) return; // StopSignaled: límite alcanzado o error, no se escribe más
 

@@ -43,6 +43,7 @@ public sealed class SimulatedAudioDevice : IAudioOutput, IAudioInput
     public int SampleRate { get; }
     public int Channels => 2;
     public int Discontinuities => 0;
+    public int Glitches => 0;
     public double OutputLatencyMs => _outputLatency * 1000.0 / SampleRate;
     public double InputLatencyMs => _inputLatency * 1000.0 / SampleRate;
     double IAudioOutput.LatencyMs => OutputLatencyMs;

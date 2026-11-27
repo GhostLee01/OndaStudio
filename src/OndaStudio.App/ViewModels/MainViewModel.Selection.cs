@@ -95,6 +95,7 @@ public sealed partial class MainViewModel
             track.Mute = current.Mute;
             track.Solo = current.Solo;
             track.Armed = current.Armed;
+            track.Monitor = current.Monitor;
             track.Input = current.Input;
             track.Locked = current.Locked;
             track.LowDb = current.LowDb;

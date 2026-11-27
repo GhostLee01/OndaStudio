@@ -288,14 +288,77 @@
                         <TextBlock x:Name="AudioSummaryPanel" MaxWidth="120" TextTrimming="CharacterEllipsis" Text="{x:Bind ViewModel.InputDeviceSummary, Mode=OneWay}" />
                     </StackPanel>
                     <DropDownButton.Flyout>
-                        <Flyout>
-                            <StackPanel Width="280" Spacing="10">
-                                <TextBlock Text="Intervalo para bucle o exportación" TextWrapping="Wrap" />
-                                <NumberBox Header="Desde (segundos)" Minimum="0" Value="{x:Bind ViewModel.SelectionStartSeconds, Mode=TwoWay}" SpinButtonPlacementMode="Compact" />
-                                <NumberBox Header="Hasta (segundos)" Minimum="0" Value="{x:Bind ViewModel.SelectionEndSeconds, Mode=TwoWay}" SpinButtonPlacementMode="Compact" />
-                                <Button Content="Usar duración del clip" Click="{x:Bind ViewModel.SelectClipRange}" IsEnabled="{x:Bind ViewModel.CanEditClip, Mode=OneWay}" />
-                                <TextBlock Text="También puedes mantener Mayús y arrastrar sobre la regla." TextWrapping="Wrap" Style="{StaticResource HintStyle}" />
-                            </StackPanel>
+                        <Flyout Placement="BottomEdgeAlignedRight">
+                            <ScrollViewer MaxHeight="640" VerticalScrollBarVisibility="Auto" Padding="0,0,12,0">
+                                <StackPanel Width="330" Spacing="10">
+                                    <Grid>
+                                        <TextBlock Text="Audio" Style="{StaticResource FlyoutTitleStyle}" VerticalAlignment="Center" />
+                                        <Button HorizontalAlignment="Right" Click="{x:Bind ViewModel.RestartAudio}" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" Padding="10,4"
+                                                ToolTipService.ToolTip="Vuelve a abrir los dispositivos (después de conectar algo o de cambiar el búfer ASIO)">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <FontIcon Glyph="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="12" />
+                                                <TextBlock Text="Reiniciar audio" FontSize="12" />
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+                                    <ComboBox Header="Sistema de audio" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.BackendNames}"
+                                              SelectedIndex="{x:Bind ViewModel.BackendIndex, Mode=TwoWay}" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" />
+                                    <TextBlock Text="{x:Bind ViewModel.BackendHint, Mode=OneWay}" Style="{StaticResource HintStyle}" />
+                                    <ComboBox Header="Micrófono o interfaz (entrada)" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.InputDevices}" DisplayMemberPath="Name"
+                                              SelectedItem="{x:Bind ViewModel.SelectedInputDevice, Mode=TwoWay}" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" />
+                                    <TextBlock Text="{x:Bind ViewModel.DeviceHint, Mode=OneWay}" Style="{StaticResource HintStyle}" Foreground="#F59E0B" Visibility="{x:Bind ViewModel.HasDeviceHint, Mode=OneWay}" />
+                                    <ComboBox Header="Altavoces o audífonos (salida)" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.OutputDevices}" DisplayMemberPath="Name"
+                                              SelectedItem="{x:Bind ViewModel.SelectedOutputDevice, Mode=TwoWay}" Visibility="{x:Bind ViewModel.IsNotAsio, Mode=OneWay}"
+                                              IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" />
+                                    <ComboBox Header="Búfer" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.BufferNames}"
+                                              SelectedIndex="{x:Bind ViewModel.BufferIndex, Mode=TwoWay}" Visibility="{x:Bind ViewModel.IsNotAsio, Mode=OneWay}"
+                                              IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" />
+                                    <Button Content="Panel del driver ASIO (búfer)…" Click="{x:Bind ViewModel.ShowAsioPanel}" Visibility="{x:Bind ViewModel.IsAsio, Mode=OneWay}"
+                                            IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" HorizontalAlignment="Stretch" />
+                                    <TextBlock Text="{x:Bind ViewModel.BufferHint, Mode=OneWay}" Style="{StaticResource HintStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.LatencyText, Mode=OneWay}" Style="{StaticResource HintStyle}" Foreground="#93C5FD" />
+                                    <TextBlock Text="{x:Bind ViewModel.EngineInfo, Mode=OneWay}" Style="{StaticResource HintStyle}" />
+
+                                    <Border Height="1" Background="{StaticResource PanelBorderBrush}" Margin="0,2" />
+                                    <TextBlock Text="Grabación" Style="{StaticResource FlyoutTitleStyle}" />
+                                    <ComboBox Header="Calidad del archivo" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.FormatNames}"
+                                              SelectedIndex="{x:Bind ViewModel.FormatIndex, Mode=TwoWay}" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" />
+                                    <ComboBox Header="Frecuencia del proyecto" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.RateNames}"
+                                              SelectedIndex="{x:Bind ViewModel.RateIndex, Mode=TwoWay}" IsEnabled="{x:Bind ViewModel.CanChangeRate, Mode=OneWay}" />
+                                    <TextBlock Style="{StaticResource HintStyle}" Text="La frecuencia se elige antes de la primera toma; después queda fija para el proyecto." />
+                                    <ComboBox Header="Detener la grabación sola después de" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.LimitNames}"
+                                              SelectedIndex="{x:Bind ViewModel.LimitIndex, Mode=TwoWay}" />
+                                    <NumberBox Header="Ajuste fino de latencia (ms)" Value="{x:Bind ViewModel.LatencyOffsetMs, Mode=TwoWay}" Minimum="-200" Maximum="200" SmallChange="0.5"
+                                               SpinButtonPlacementMode="Compact" />
+                                    <TextBlock Style="{StaticResource HintStyle}" Text="Normalmente 0. Si las tomas quedan un poco tarde, súbelo; si quedan adelantadas, bájalo." />
+
+                                    <Border Height="1" Background="{StaticResource PanelBorderBrush}" Margin="0,2" />
+                                    <TextBlock Text="MIDI" Style="{StaticResource FlyoutTitleStyle}" />
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <ComboBox Header="Teclado MIDI (entrada)" Style="{StaticResource FieldComboStyle}" ItemsSource="{x:Bind ViewModel.MidiInputs}" DisplayMemberPath="Name"
+                                                  SelectedItem="{x:Bind ViewModel.SelectedMidiInput, Mode=TwoWay}" />
+                                        <Button Grid.Column="1" VerticalAlignment="Bottom" Padding="10,6" Click="{x:Bind ViewModel.RefreshMidiDevices}" ToolTipService.ToolTip="Buscar teclados MIDI conectados">
+                                            <FontIcon Glyph="&#xE72C;" FontFamily="{StaticResource IconFont}" FontSize="12" />
+                                        </Button>
+                                    </Grid>
+                                    <TextBlock Text="{x:Bind ViewModel.MidiHint, Mode=OneWay}" Style="{StaticResource HintStyle}" />
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="Sonido de las pistas MIDI" FontSize="12" Foreground="{StaticResource MutedBrush}" />
+                                            <TextBlock Text="{x:Bind ViewModel.SoundFontName, Mode=OneWay}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="Elegir .sf2…" Click="ChooseSoundFont_Click" Padding="10,6" ToolTipService.ToolTip="Usar un SoundFont (.sf2) para que los instrumentos suenen realistas" />
+                                    </Grid>
+                                </StackPanel>
+                            </ScrollViewer>
                         </Flyout>
                     </DropDownButton.Flyout>
                 </DropDownButton>
@@ -529,9 +592,13 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBlock Text="{x:Bind ViewModel.StatusText, Mode=OneWay}" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
             <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.WarningText, Mode=OneWay}" FontSize="12" Foreground="#F59E0B" VerticalAlignment="Center" />
+            <TextBlock x:Name="LatencyStatusText" Grid.Column="2" Text="{x:Bind ViewModel.LatencyStatus, Mode=OneWay}" FontSize="12" FontFamily="{StaticResource MonoFont}"
+                       Foreground="{x:Bind ViewModel.LatencyStatusBrush, Mode=OneWay}" VerticalAlignment="Center"
+                       ToolTipService.ToolTip="{x:Bind ViewModel.LatencyStatusDetail, Mode=OneWay}" AutomationProperties.Name="Latencia de audio" />
         </Grid>
     </Grid>
 </Window>

@@ -189,6 +189,7 @@ internal static partial class SelfTest
             await WindowCapture.SavePngAsync(window.Handle, Path.Combine(folder, "03-final.png"));
 
             await V2Async(window, folder, check);
+            await V2Phase2Async(window, folder, check);
         }
         catch (Exception ex)
         {

@@ -10,7 +10,7 @@ namespace OndaStudio.Audio.Devices;
 /// así grabación y reproducción están sincronizadas a la muestra. La compensación usa las latencias
 /// que informa el driver (entrada + salida).
 /// </summary>
-public sealed class AsioDuplexDevice : IAudioOutput, IAudioInput
+public sealed class AsioDuplexDevice : IAudioOutput, IAudioInput, ISameCycleInput
 {
     private readonly AsioDevice _device;
     private readonly int _inputs;
@@ -20,6 +20,7 @@ public sealed class AsioDuplexDevice : IAudioOutput, IAudioInput
     private RenderHandler? _render;
     private float[] _stereo = new float[8192];
     private float[] _input = new float[32768];
+    private readonly CallbackWatch _watch = new();
 
     public AsioDuplexDevice(EngineSettings settings)
     {
@@ -71,18 +72,36 @@ public sealed class AsioDuplexDevice : IAudioOutput, IAudioInput
     public int SampleRate { get; }
     public int Channels => _inputs;
     public int Discontinuities => 0;
+    public int Glitches => _watch.Glitches;
     public double InputLatencyMs => _inputLatency * 1000.0 / SampleRate;
     public double OutputLatencyMs => _outputLatency * 1000.0 / SampleRate;
     double IAudioOutput.LatencyMs => OutputLatencyMs;
     double IAudioInput.LatencyMs => InputLatencyMs;
 
     public event AudioDataHandler? Data;
+    public event AudioDataHandler? EarlyData;
     public event Action<Exception?>? Stopped;
 
     private void Process(in AsioProcessBuffers buffers)
     {
         int frames = buffers.Frames;
+        _watch.Tick(frames, SampleRate);
         long now = Stopwatch.GetTimestamp();
+        long captured = now - AudioClock.FramesToTicks(_inputLatency, SampleRate);
+
+        // La entrada se copia primero: así el monitoreo oye este mismo ciclo.
+        int samples = frames * _inputs;
+        bool hasInput = _inputs > 0 && (Data is not null || EarlyData is not null);
+        if (hasInput)
+        {
+            if (_input.Length < samples) _input = new float[samples * 2];
+            for (int c = 0; c < _inputs; c++)
+            {
+                var input = buffers.GetInput(c);
+                for (int f = 0, i = c; f < frames; f++, i += _inputs) _input[i] = input[f];
+            }
+            EarlyData?.Invoke(_input.AsSpan(0, samples), captured);
+        }
 
         if (_stereo.Length < frames * 2) _stereo = new float[frames * 4];
         var stereo = _stereo.AsSpan(0, frames * 2);
@@ -95,22 +114,14 @@ public sealed class AsioDuplexDevice : IAudioOutput, IAudioInput
                 output[f] = _outputs == 1 ? 0.5f * (stereo[2 * f] + stereo[2 * f + 1]) : stereo[2 * f + c];
         }
 
-        if (_inputs > 0 && Data is { } data)
-        {
-            int samples = frames * _inputs;
-            if (_input.Length < samples) _input = new float[samples * 2];
-            for (int c = 0; c < _inputs; c++)
-            {
-                var input = buffers.GetInput(c);
-                for (int f = 0, i = c; f < frames; f++, i += _inputs) _input[i] = input[f];
-            }
-            data(_input.AsSpan(0, samples), now - AudioClock.FramesToTicks(_inputLatency, SampleRate));
-        }
+        // Para grabar, después de la salida: el reloj ya sabe qué posición suena en este ciclo.
+        if (hasInput) Data?.Invoke(_input.AsSpan(0, samples), captured);
     }
 
     public void Start(RenderHandler render)
     {
         _render = render;
+        _watch.Reset();
         _device.Start();
     }
 

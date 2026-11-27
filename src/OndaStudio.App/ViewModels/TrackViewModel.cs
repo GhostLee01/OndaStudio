@@ -42,6 +42,8 @@ public sealed class TrackViewModel : ObservableObject
             LowDb = (float)data.LowDb,
             MidDb = (float)data.MidDb,
             HighDb = (float)data.HighDb,
+            Monitor = data.Monitor && !data.IsMidi,
+            Input = data.Input,
         };
         Color = ParseColor(data.Color);
         ColorBrush = new SolidColorBrush(Color);
@@ -186,6 +188,36 @@ public sealed class TrackViewModel : ObservableObject
         OnPropertyChanged(nameof(Armed));
     }
 
+    /// <summary>
+    /// Monitoreo de entrada: se escucha el micrófono a través de la pista, con su EQ, volumen y paneo.
+    /// Solo en pistas de audio (las MIDI ya suenan al tocar el teclado). Se permite con la pista bloqueada:
+    /// escuchar no cambia nada.
+    /// </summary>
+    public bool Monitoring
+    {
+        get => Data.Monitor;
+        set
+        {
+            if (value == Data.Monitor || IsMidi) return;
+            Data.Monitor = value;
+            Mix.Monitor = value;
+            OnPropertyChanged();
+            _armChanged(this);
+        }
+    }
+
+    /// <summary>Apaga el monitoreo sin avisar (la entrada no se pudo abrir).</summary>
+    public void SetMonitoringSilently(bool monitoring)
+    {
+        Data.Monitor = monitoring && IsAudio;
+        Mix.Monitor = Data.Monitor;
+        OnPropertyChanged(nameof(Monitoring));
+    }
+
+    public string MonitorToolTip => IsMidi
+        ? "Las pistas MIDI suenan solas al tocar el teclado"
+        : "Escuchar la entrada a través de la pista (con su EQ, volumen y paneo). Usa audífonos para evitar el acople.";
+
     public ObservableCollection<string> InputOptions { get; } = [];
 
     public int InputIndex
@@ -195,6 +227,7 @@ public sealed class TrackViewModel : ObservableObject
         {
             if (value < 0 || value == Data.Input) return;
             Data.Input = value;
+            Mix.Input = value;
             OnPropertyChanged();
             _changed();
         }
@@ -219,6 +252,7 @@ public sealed class TrackViewModel : ObservableObject
             for (int i = 0; i + 1 < n; i++) InputOptions.Add($"Entradas {i + 1} y {i + 2}");
         }
         Data.Input = Math.Clamp(saved, 0, InputOptions.Count - 1);
+        Mix.Input = Data.Input;
         OnPropertyChanged(nameof(InputIndex));
     }
 

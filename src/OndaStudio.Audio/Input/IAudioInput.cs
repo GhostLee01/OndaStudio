@@ -34,3 +34,13 @@ public interface IAudioInput : IDisposable
 
     void Stop();
 }
+
+/// <summary>
+/// Entrada que va en el mismo ciclo que la salida (ASIO dúplex). Entrega el bloque recién captado justo
+/// antes de pedir la salida, para escucharlo sin retraso extra. <see cref="IAudioInput.Data"/> sigue
+/// llegando después, como siempre, para grabar.
+/// </summary>
+public interface ISameCycleInput
+{
+    event AudioDataHandler? EarlyData;
+}

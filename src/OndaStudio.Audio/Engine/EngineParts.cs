@@ -22,6 +22,12 @@ public sealed class TrackMix
     public volatile float MidDb;
     public volatile float HighDb;
 
+    /// <summary>Se escucha la entrada a través de la pista (con su EQ, volumen y paneo).</summary>
+    public volatile bool Monitor;
+
+    /// <summary>Primera entrada del dispositivo de la pista (la misma con la que graba).</summary>
+    public volatile int Input;
+
     /// <summary>Nivel después del fader y el paneo (L/R).</summary>
     public PeakMeter Meter { get; } = new(2);
 }

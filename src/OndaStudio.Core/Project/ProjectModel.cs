@@ -54,6 +54,14 @@ public sealed class TrackData
     public bool Mute { get; set; }
     public bool Solo { get; set; }
     public bool Armed { get; set; }
+
+    /// <summary>
+    /// Se escucha la entrada a través de la pista. No se guarda: al abrir un proyecto el micrófono
+    /// no debe sonar de golpe por los altavoces (acople).
+    /// </summary>
+    [JsonIgnore]
+    public bool Monitor { get; set; }
+
     public string Color { get; set; } = "#38BDF8";
 
     /// <summary>Pista MIDI: sus clips contienen notas y suenan con el sintetizador.</summary>

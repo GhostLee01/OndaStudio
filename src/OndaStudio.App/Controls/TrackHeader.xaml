@@ -83,11 +83,17 @@
                         <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#111111" />
                     </ToggleButton.Resources>
                 </ToggleButton>
-                <Grid Background="Transparent" ToolTipService.ToolTip="Monitoreo de entrada: llega en la fase 2">
-                    <ToggleButton Style="{StaticResource TrackToggle}" IsEnabled="False" AutomationProperties.Name="Monitoreo de entrada">
-                        <FontIcon Glyph="&#xE7F6;" FontFamily="{StaticResource IconFont}" FontSize="12" />
-                    </ToggleButton>
-                </Grid>
+                <ToggleButton x:Name="MonitorButton" Style="{StaticResource TrackToggle}" AutomationProperties.Name="Monitoreo de entrada">
+                    <ToggleButton.Resources>
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#0EA5E9" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#38BDF8" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#0284C7" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#04131C" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#04131C" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#04131C" />
+                    </ToggleButton.Resources>
+                    <FontIcon Glyph="&#xE7F6;" FontFamily="{StaticResource IconFont}" FontSize="12" />
+                </ToggleButton>
                 <Button Width="25" Height="22" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="4" FontSize="10" FontWeight="SemiBold" Content="FX"
                         Click="Fx_Click" ToolTipService.ToolTip="Efectos de los clips de esta pista (el rack en tiempo real llega en la fase 4)" />
                 <ToggleButton x:Name="LockButton" Style="{StaticResource TrackToggle}" ToolTipService.ToolTip="Bloquear la pista: no se puede mover, editar ni grabar encima">

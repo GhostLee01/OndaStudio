@@ -12,7 +12,7 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 | Fase | Contenido | Estado |
 |---|---|---|
 | 1 | UI Cool Edit, pistas compactas, panel lateral, F12, fundidos y ganancia sobre el clip, `.onda` | Hecha; falta probarla a mano y confirmar |
-| 2 | Monitoreo, buses, automatización, crossfades | Pendiente |
+| 2 | Monitoreo, buses, automatización, crossfades | En curso: bloque 1 de 5 hecho, falta probarlo a mano |
 | 3 | Editor a nivel de muestra, espectrograma, FFT | Pendiente |
 | 4 | Rack en tiempo real, modo dual, suite DSP | Pendiente |
 | 5 | Video, lotes, LUFS / True Peak | Pendiente |
@@ -106,11 +106,51 @@ que se ven, y un proyecto antiguo se abre y se guarda como `.onda`.
 ---
 
 ## Fase 2 — Monitoreo, buses, automatización, crossfades
-- [ ] Monitoreo de entrada en vivo (WASAPI exclusivo / ASIO), búfer mínimo estable, latencia en ms en la barra de estado.
-- [ ] Efectos de pista activos en la señal monitoreada.
+
+Un bloque por sesión. Los cambios de modelo de los bloques 2–4 usan `FormatVersion` 5 con campos opcionales.
+
+| Bloque | Contenido | Estado |
+|---|---|---|
+| 1 | Monitoreo de entrada, búfer mínimo estable, latencia en la barra de estado | Hecho; falta probarlo a mano |
+| 2 | Pistas Bus/Aux y Grupos, ruteo `Out`, envíos, sin ciclos, exportación igual | Pendiente |
+| 3 | Envolventes con nodos (Volumen, Paneo, Wet/Dry) por pista y clip | Pendiente |
+| 4 | Crossfades automáticos y editables al superponer clips | Pendiente |
+| 5 | Cierre de fase: verificación completa, README y este archivo | Pendiente |
+
+- [x] Monitoreo de entrada en vivo (WASAPI exclusivo / ASIO), búfer mínimo estable, latencia en ms en la barra de estado.
+- [x] Efectos de pista activos en la señal monitoreada.
 - [ ] Pistas Bus/Aux y Grupos: ruteo `Out`, envíos desde la pestaña `Bus`, sin ciclos; exportación igual.
 - [ ] Envolventes con nodos para Volumen, Paneo y Wet/Dry, por pista y clip.
 - [ ] Crossfades automáticos y editables al superponer clips (revisar `ClearRange`: hoy la toma nueva reemplaza).
+
+### 2.1 Monitoreo (hecho)
+
+**Resultado:** compila sin advertencias; 93 pruebas (+14) y 82 comprobaciones de la autoprueba (+9) en verde.
+
+**Código:** `Audio/Engine/InputMonitor.cs` (anillo entrada → salida con colchón y corrección de deriva),
+`AudioEngine` (`PrepareMonitor`, `RenderIdleMonitor`, `MonitorLatencyMs`, `OutputGlitches`),
+`ISameCycleInput` en `Input/IAudioInput.cs` (ASIO entrega la entrada antes de la salida),
+`CallbackWatch` en `Output/IAudioOutput.cs` (cortes de salida), `Audio/BufferTuner.cs` (búfer automático),
+`TrackMix.Monitor`/`Input`, `TrackData.Monitor` (`[JsonIgnore]`), `ViewModels/MainViewModel.Monitoring.cs`,
+botón de audífonos en `TrackHeader`, latencia en la barra de estado. Pruebas: `tests/.../V2Phase2Tests.cs`,
+`Services/SelfTest.V2Phase2.cs`.
+
+**Pendiente de comprobar a mano:**
+- [ ] Monitorear con audífonos en WASAPI compartido, exclusivo y ASIO: sin clics, y la latencia de la barra coincide con lo que se oye.
+- [ ] EQ, volumen, paneo, M y S de la pista cambian lo monitoreado; grabar con monitoreo encendido.
+- [ ] Búfer «Automático»: arranca al mínimo y, si hay cortes, sube solo (mensaje en la barra de estado).
+- [ ] El botón Audio de la barra muestra sistema, dispositivos, búfer, grabación y MIDI.
+
+**Decisiones y límites:**
+- El monitoreo es manual (botón por pista), no automático al armar. No se guarda en el proyecto (evita acople al abrir).
+- Se permite monitorear una pista bloqueada (escuchar no cambia nada). Las pistas MIDI no lo usan: ya suenan con el teclado.
+- Hasta la Fase 4, «efectos de pista» son EQ, volumen y paneo; los efectos de clip no aplican a la entrada.
+- En ASIO la monitorización es del mismo ciclo; la grabación sigue recibiendo la entrada después de la salida, así que su alineación no cambió.
+- Búfer automático: solo en WASAPI (en ASIO el búfer lo fija el driver). Sube con 3 cortes en 10 s y espera a que se detenga
+  la reproducción para reabrir el audio. Cortes detectados: en exclusivo y ASIO por el ritmo de las llamadas del driver; en compartido
+  cuando Windows se queda sin datos pendientes.
+- Corregido de la Fase 1: el botón Audio de la barra mostraba por error el panel de «Selección»; ahora tiene sistema de audio,
+  dispositivos, búfer, panel ASIO, latencia, grabación (calidad, frecuencia, límite, ajuste fino) y MIDI.
 
 ## Fase 3 — Editor de onda y análisis
 - [ ] Selección por muestra: cortar, copiar, pegar, Mix Paste, silenciar, procesar selección (no destructivo).

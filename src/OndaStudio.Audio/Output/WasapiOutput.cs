@@ -28,6 +28,7 @@ public sealed class WasapiOutput : IAudioOutput
     private long _streamLatencyTicks;
     private float[] _stereo = new float[8192];
     private float[] _device = new float[8192];
+    private readonly CallbackWatch _watch = new();
 
     private WasapiOutput(EngineSettings settings)
     {
@@ -39,6 +40,7 @@ public sealed class WasapiOutput : IAudioOutput
     public string DeviceName { get; private set; } = "";
     public int SampleRate { get; private set; }
     public double LatencyMs { get; private set; }
+    public int Glitches => _watch.Glitches;
 
     public event Action<Exception?>? Stopped;
 
@@ -160,12 +162,19 @@ public sealed class WasapiOutput : IAudioOutput
                 new Span<byte>((void*)first, _bufferFrames * _deviceChannels * bytesPerSample).Clear();
                 _renderClient.ReleaseBuffer(_bufferFrames, AudioClientBufferFlags.Silent);
                 _client!.Start();
+                _watch.Reset();
+                int cycles = 0;
 
                 while (_running)
                 {
                     if (!_event!.WaitOne(1000)) continue;
                     int padding = _exclusive ? _bufferFrames : _client.CurrentPadding;
                     int frames = _exclusive ? _bufferFrames : _bufferFrames - padding;
+                    // Exclusivo: un evento por búfer, a ritmo fijo; si se atrasa, se perdió uno.
+                    // Compartido: si al despertar ya no quedaba nada por sonar, Windows tuvo que callar.
+                    if (_exclusive) _watch.Tick(_bufferFrames, SampleRate);
+                    else if (cycles < 4) cycles++; // los primeros ciclos se llenan desde cero
+                    else if (padding == 0) _watch.Count();
                     if (frames <= 0) continue;
 
                     long audible = Stopwatch.GetTimestamp() + AudioClock.FramesToTicks(padding, SampleRate) + _streamLatencyTicks;

@@ -17,6 +17,9 @@ public sealed class AppSettings
     public string? AsioDriver { get; set; }
     public string? OutputDeviceId { get; set; }
     public double BufferMs { get; set; } = 10;
+
+    /// <summary>Con búfer automático (<see cref="BufferMs"/> = 0): el menor tamaño que este equipo sostuvo sin cortes.</summary>
+    public double AutoBufferMs { get; set; }
     public SampleFormat Format { get; set; } = SampleFormat.Pcm24;
 
     /// <summary>Ajuste fino de la compensación de latencia (ms). Positivo = la toma se adelanta.</summary>

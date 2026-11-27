@@ -24,7 +24,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public const double TrackHeight = 80;
 
     public static readonly int[] Rates = [44100, 48000, 88200, 96000, 176400, 192000];
-    public static readonly double[] Buffers = [2, 3, 5, 10, 20, 50];
+    /// <summary>Tamaños de búfer en ms; 0 = automático (el mínimo que el equipo sostiene sin cortes).</summary>
+    public static readonly double[] Buffers = [0, 2, 3, 5, 10, 20, 50];
     private static readonly AudioBackend[] Backends = [AudioBackend.WasapiShared, AudioBackend.WasapiExclusive, AudioBackend.Asio];
     private static readonly SampleFormat[] Formats = [SampleFormat.Pcm16, SampleFormat.Pcm24, SampleFormat.Float32];
     private static readonly (int Beats, int Unit)[] Signatures = [(2, 4), (3, 4), (4, 4), (5, 4), (6, 8), (7, 8), (12, 8)];
@@ -39,13 +40,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private SimulatedInput _simulatedInput = SimulatedInput.Tone;
     private bool _suppress;
     private int _loading;
+    private readonly BufferTuner _bufferTuner;
+    private bool _bufferRaisePending;
+    private double _lastHealthCheck;
+    private double _healthClock;
 
     public MainViewModel()
     {
         _ui = DispatcherQueue.GetForCurrentThread();
         _settings = SettingsStore.Load();
         _backendIndex = Math.Max(0, Array.IndexOf(Backends, _settings.Backend));
-        _bufferIndex = Array.IndexOf(Buffers, _settings.BufferMs) is var b && b >= 0 ? b : 3;
+        _bufferIndex = Array.IndexOf(Buffers, _settings.BufferMs) is var b && b >= 0 ? b : Array.IndexOf(Buffers, 10.0);
+        _bufferTuner = new BufferTuner(_settings.AutoBufferMs);
         _formatIndex = Math.Max(0, Array.IndexOf(Formats, _settings.Format));
         _limitEnabled = _settings.LimitEnabled;
         _limitMinutes = _settings.LimitMinutes;
@@ -90,6 +96,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public string[] CountInNames { get; } = ["Sin conteo", "1 compás", "2 compases"];
     public string[] BufferNames { get; } = Buffers.Select(b => b switch
     {
+        0 => "Automático (el mínimo sin cortes)",
         <= 3 => $"{b:0.#} ms (mínimo; puede cortar en equipos lentos)",
         10 => $"{b:0.#} ms (recomendado)",
         _ => $"{b:0.#} ms",
@@ -109,6 +116,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (value < 0 || !SetProperty(ref _backendIndex, value)) return;
+            ResetAutoBuffer();
             _settings.Backend = Backend;
             SaveSettings();
             RefreshDevices();
@@ -151,6 +159,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (!SetProperty(ref _selectedOutputDevice, value) || value is null) return;
+            if (_settings.OutputDeviceId != value.Id) ResetAutoBuffer();
             _settings.OutputDeviceId = value.Id;
             SaveSettings();
             ReopenEngine();
@@ -166,6 +175,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (value < 0 || !SetProperty(ref _bufferIndex, value)) return;
             _settings.BufferMs = Buffers[value];
             SaveSettings();
+            OnPropertyChanged(nameof(BufferHint));
             ReopenEngine();
         }
     }
@@ -612,7 +622,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         InputDeviceId = SelectedInputDevice?.Id,
         OutputDeviceId = SelectedOutputDevice?.Id,
         SampleRate = Project.SampleRate,
-        BufferMs = Buffers[BufferIndex],
+        BufferMs = IsAutoBuffer ? _bufferTuner.CurrentMs : Buffers[BufferIndex],
         SimulatedInput = _simulatedInput,
         SimulatedRealTime = true,
     };
@@ -628,7 +638,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (IsRecording) return;
         IsPlaying = false;
-        bool needInput = Tracks.Any(t => t.Armed && t.IsAudio);
+        bool needInput = NeedsInput;
         try
         {
             Engine.Open(BuildEngineSettings(), withInput: needInput);
@@ -637,7 +647,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         catch (Exception ex) when (needInput)
         {
             // Si falla la entrada, al menos se abre la salida para poder escuchar.
-            foreach (var t in Tracks.Where(t => t.IsAudio)) t.SetArmedSilently(false);
+            foreach (var t in Tracks.Where(t => t.IsAudio))
+            {
+                t.SetArmedSilently(false);
+                t.SetMonitoringSilently(false);
+            }
             ShowError(ex, "No se pudo abrir la entrada de audio");
             try
             {
@@ -695,6 +709,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         LatencyText = Engine.InputEnabled
             ? $"Latencia: salida {Engine.OutputLatencyMs:0.#} ms + entrada {Engine.InputLatencyMs:0.#} ms. Se compensa sola al grabar."
             : $"Latencia de salida: {Engine.OutputLatencyMs:0.#} ms.";
+        OnPropertyChanged(nameof(BufferHint));
+        UpdateLatencyStatus();
     }
 
     private int InputChannelCount => Engine.InputChannels > 0 ? Engine.InputChannels : SelectedInputDevice?.Channels is > 0 and var c ? c : 2;
@@ -711,13 +727,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             // El micrófono solo se abre si hay pistas de audio armadas (las MIDI usan el teclado).
-            bool input = Tracks.Any(t => t.Armed && t.IsAudio) || (IsRecording && Engine.InputEnabled);
+            bool input = NeedsInput || (IsRecording && Engine.InputEnabled);
             if (input != Engine.InputEnabled) Engine.EnableInput(input);
             RefreshTrackInputs();
         }
         catch (Exception ex)
         {
             track.SetArmedSilently(false);
+            track.SetMonitoringSilently(false);
             ShowError(ex, "No se pudo abrir la entrada de audio");
         }
         UpdateEngineTexts();
@@ -790,7 +807,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (PianoRollClip is { } open && track.Clips.Contains(open)) ClosePianoRoll();
         if (SelectedTrack == track) SelectedTrack = Tracks.FirstOrDefault();
         SyncEngineTracks();
-        if (track.Armed) OnArmChanged(track);
+        if (track.Armed || track.Monitoring) OnArmChanged(track);
         TracksStructureChanged();
         SelectedClip = null;
         History.Record("Eliminar pista", before, Project);
@@ -1346,11 +1363,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (barBeat != BarBeatText) BarBeatText = barBeat;
         if (mode != ClockMode) ClockMode = mode;
 
-        int problems = Engine.Underruns + Engine.InputDiscontinuities + Engine.RecordingOverruns;
+        CheckAudioHealth(dt);
+
+        // Con búfer automático los cortes de salida se corrigen solos subiendo el búfer.
+        int problems = Engine.Underruns + Engine.InputDiscontinuities + Engine.RecordingOverruns + (IsAutoBuffer ? 0 : Engine.OutputGlitches);
         string warning = problems > 0 ? $"⚠ {problems} cortes de audio (prueba un búfer mayor)" : "";
         if (warning != WarningText && !WarningText.StartsWith("⚠ No se pudo guardar", StringComparison.Ordinal)) WarningText = warning;
 
-        return playing || IsRecording || _loading > 0 || Tracks.Any(t => t.Armed || t.IsMidi);
+        return playing || IsRecording || _loading > 0 || Tracks.Any(t => t.Armed || t.Monitoring || t.IsMidi);
     }
 
     // ---------- autoprueba ----------
