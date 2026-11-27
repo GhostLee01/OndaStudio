@@ -1,0 +1,214 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace OndaStudio.Core.Project;
+
+/// <summary>Proyecto multipista. Se guarda como JSON (.ondaproj) junto a su carpeta Audio.</summary>
+public sealed class ProjectData
+{
+    public int FormatVersion { get; set; } = 1;
+    public string Name { get; set; } = "Proyecto";
+    public int SampleRate { get; set; } = 48000;
+    public double Bpm { get; set; } = 120;
+    public int BeatsPerBar { get; set; } = 4;
+    public int BeatUnit { get; set; } = 4;
+    public bool MetronomeOn { get; set; } = true;
+    public double MetronomeVolume { get; set; } = 0.6;
+    public int CountInBars { get; set; } = 1;
+    public long Cursor { get; set; }
+    public List<TrackData> Tracks { get; set; } = [];
+}
+
+public sealed class TrackData
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "Pista";
+
+    /// <summary>1 = mono, 2 = estéreo.</summary>
+    public int Channels { get; set; } = 1;
+
+    /// <summary>Primera entrada del dispositivo que graba esta pista (0 = entrada 1).</summary>
+    public int Input { get; set; }
+
+    public double VolumeDb { get; set; }
+
+    /// <summary>-1 (izquierda) a 1 (derecha).</summary>
+    public double Pan { get; set; }
+
+    public bool Mute { get; set; }
+    public bool Solo { get; set; }
+    public bool Armed { get; set; }
+    public string Color { get; set; } = "#38BDF8";
+
+    /// <summary>Pista MIDI: sus clips contienen notas y suenan con el sintetizador.</summary>
+    public bool IsMidi { get; set; }
+
+    /// <summary>Instrumento General MIDI (0–127) de una pista MIDI.</summary>
+    public int Program { get; set; }
+
+    /// <summary>Pista MIDI de batería (canal 10 de General MIDI).</summary>
+    public bool Drums { get; set; }
+
+    public List<ClipData> Clips { get; set; } = [];
+}
+
+/// <summary>Una nota de un clip MIDI. Las posiciones son frames desde el origen del clip (como en un archivo de audio).</summary>
+public sealed class MidiNote
+{
+    public long Start { get; set; }
+    public long Length { get; set; }
+    public int Key { get; set; } = 60;
+    public int Velocity { get; set; } = 100;
+
+    [JsonIgnore]
+    public long End => Start + Length;
+
+    public MidiNote Clone() => new() { Start = Start, Length = Length, Key = Key, Velocity = Velocity };
+}
+
+/// <summary>Un fragmento de un archivo de audio colocado en la línea de tiempo.</summary>
+public sealed class ClipData
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public bool Muted { get; set; }
+    public string? Name { get; set; }
+    public double GainDb { get; set; }
+    public bool Invert { get; set; }
+    public long FadeIn { get; set; }
+    public long FadeOut { get; set; }
+    public long EnvelopeOffset { get; set; }
+    public long EnvelopeLength { get; set; }
+    public double LowDb { get; set; }
+    public double MidDb { get; set; }
+    public double HighDb { get; set; }
+    public bool Compressor { get; set; }
+    public double ThresholdDb { get; set; } = -18;
+    public double Ratio { get; set; } = 4;
+    /// <summary>Ruta relativa a la carpeta del proyecto (vacía en los clips MIDI).</summary>
+    public string File { get; set; } = "";
+
+    /// <summary>Notas de un clip MIDI (null en los clips de audio).</summary>
+    public List<MidiNote>? Notes { get; set; }
+
+    [JsonIgnore]
+    public bool IsMidi => Notes is not null;
+
+    /// <summary>Posición en la línea de tiempo (frames).</summary>
+    public long Start { get; set; }
+
+    /// <summary>Desde qué frame del archivo empieza a sonar.</summary>
+    public long Offset { get; set; }
+
+    /// <summary>Duración en frames.</summary>
+    public long Length { get; set; }
+
+    [JsonIgnore]
+    public long End => Start + Length;
+}
+
+public static class ProjectStore
+{
+    public const string Extension = ".ondaproj";
+    public const string AudioFolderName = "Audio";
+
+    /// <summary>Versión del formato: 1 grabación, 2 edición y efectos, 3 MIDI.</summary>
+    public const int CurrentVersion = 3;
+
+    private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
+
+    public static string DefaultParentFolder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyMusic), "Onda Studio", "Proyectos");
+
+    public static string FolderOf(string projectPath) => Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
+
+    public static string AudioFolder(string projectPath) => Path.Combine(FolderOf(projectPath), AudioFolderName);
+
+    public static string Resolve(string projectPath, string relative) => Path.GetFullPath(Path.Combine(FolderOf(projectPath), relative));
+
+    public static string MakeRelative(string projectPath, string fullPath) => Path.GetRelativePath(FolderOf(projectPath), fullPath);
+
+    /// <summary>Crea la carpeta del proyecto (con nombre único), su carpeta Audio y el archivo .ondaproj.</summary>
+    public static string CreateNew(string parentFolder, string name, ProjectData project)
+    {
+        Directory.CreateDirectory(parentFolder);
+        string folder = Path.Combine(parentFolder, name);
+        for (int i = 2; Directory.Exists(folder); i++) folder = Path.Combine(parentFolder, $"{name} ({i})");
+        Directory.CreateDirectory(Path.Combine(folder, AudioFolderName));
+        project.Name = Path.GetFileName(folder);
+        string path = Path.Combine(folder, project.Name + Extension);
+        Save(project, path);
+        return path;
+    }
+
+    public static ProjectData Load(string path)
+    {
+        var project = JsonSerializer.Deserialize<ProjectData>(File.ReadAllText(path), Options)
+            ?? throw new InvalidDataException("El archivo de proyecto está vacío.");
+        if (project.SampleRate < 8000 || project.SampleRate > 384000) throw new InvalidDataException("Frecuencia de proyecto no válida.");
+        project.Bpm = Math.Clamp(project.Bpm, 20, 300);
+        project.BeatsPerBar = Math.Clamp(project.BeatsPerBar, 1, 16);
+        project.Tracks ??= [];
+        if (project.FormatVersion is < 1 or > CurrentVersion) throw new InvalidDataException("Versión de proyecto no compatible.");
+        project.BeatUnit = project.BeatUnit is 2 or 4 or 8 or 16 ? project.BeatUnit : 4;
+        project.CountInBars = Math.Clamp(project.CountInBars, 0, 2);
+        project.MetronomeVolume = Math.Clamp(project.MetronomeVolume, 0, 1);
+        var ids = new HashSet<string>();
+        foreach (var t in project.Tracks)
+        {
+            if (!ids.Add(t.Id)) throw new InvalidDataException("El proyecto contiene pistas con identificadores repetidos.");
+            t.Channels = Math.Clamp(t.Channels, 1, 2);
+            t.Input = Math.Max(0, t.Input);
+            t.VolumeDb = Math.Clamp(t.VolumeDb, -60, 6);
+            t.Pan = Math.Clamp(t.Pan, -1, 1);
+            t.Program = Math.Clamp(t.Program, 0, 127);
+            if (t.IsMidi) t.Channels = 2;
+            t.Clips ??= [];
+            foreach (var c in t.Clips)
+            {
+                if (c.Start < 0 || c.Offset < 0 || c.Length <= 0 || c.Start > long.MaxValue - c.Length || c.Offset > long.MaxValue - c.Length)
+                    throw new InvalidDataException("El proyecto contiene un clip con posiciones no válidas.");
+                c.GainDb = Math.Clamp(c.GainDb, -60, 24);
+                c.LowDb = Math.Clamp(c.LowDb, -18, 18); c.MidDb = Math.Clamp(c.MidDb, -18, 18); c.HighDb = Math.Clamp(c.HighDb, -18, 18);
+                c.ThresholdDb = Math.Clamp(c.ThresholdDb, -60, 0); c.Ratio = Math.Clamp(c.Ratio, 1, 20);
+                c.FadeIn = Math.Max(0, c.FadeIn); c.FadeOut = Math.Max(0, c.FadeOut);
+                if (t.IsMidi) c.Notes ??= [];
+                else c.Notes = null;
+                if (c.Notes is { } notes)
+                {
+                    notes.RemoveAll(n => n is null || n.Start < 0 || n.Length <= 0 || n.Start > long.MaxValue - n.Length);
+                    foreach (var n in notes)
+                    {
+                        n.Key = Math.Clamp(n.Key, 0, 127);
+                        n.Velocity = Math.Clamp(n.Velocity, 1, 127);
+                    }
+                    notes.Sort(MidiNoteOrder.Instance);
+                }
+            }
+        }
+        return project;
+    }
+
+    /// <summary>Guarda de forma atómica (archivo temporal + reemplazo): un corte nunca deja el proyecto a medias.</summary>
+    public static void Save(ProjectData project, string path)
+    {
+        string tmp = path + ".tmp";
+        File.WriteAllText(tmp, JsonSerializer.Serialize(project, Options));
+        if (File.Exists(path)) File.Replace(tmp, path, null);
+        else File.Move(tmp, path);
+    }
+}
+
+/// <summary>Orden de las notas: por inicio y luego por altura.</summary>
+public sealed class MidiNoteOrder : IComparer<MidiNote>
+{
+    public static MidiNoteOrder Instance { get; } = new();
+
+    public int Compare(MidiNote? a, MidiNote? b)
+    {
+        if (ReferenceEquals(a, b)) return 0;
+        if (a is null) return -1;
+        if (b is null) return 1;
+        int c = a.Start.CompareTo(b.Start);
+        return c != 0 ? c : a.Key.CompareTo(b.Key);
+    }
+}

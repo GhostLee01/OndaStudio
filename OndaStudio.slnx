@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OndaStudio.App/OndaStudio.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/OndaStudio.Audio/OndaStudio.Audio.csproj" />
+    <Project Path="src/OndaStudio.Core/OndaStudio.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OndaStudio.Tests/OndaStudio.Tests.csproj" />
+  </Folder>
+</Solution>

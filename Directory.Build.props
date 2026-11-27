@@ -1,0 +1,21 @@
+<Project>
+  <!-- Ajustes comunes a todos los proyectos de la solución. -->
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Company>Onda Studio</Company>
+    <Product>Onda Studio</Product>
+    <Version>0.1.0</Version>
+    <SatelliteResourceLanguages>es;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!-- Compilados en "artifacts". Si la carpeta del proyecto tiene una ruta muy larga,
+       se usan rutas cortas en AppData para no superar el límite de 260 caracteres de Windows. -->
+  <PropertyGroup>
+    <UseArtifactsOutput>true</UseArtifactsOutput>
+    <ArtifactsPath>$(MSBuildThisFileDirectory)artifacts</ArtifactsPath>
+    <ArtifactsPath Condition="$(MSBuildThisFileDirectory.Length) &gt; 90">$(LocalAppData)\OndaStudio.Build</ArtifactsPath>
+  </PropertyGroup>
+</Project>

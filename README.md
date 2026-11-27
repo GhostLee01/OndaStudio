@@ -1,0 +1,280 @@
+# Onda Studio (nativo, C# + WinUI 3)
+
+Grabador y editor multipista para Windows 11, con pistas MIDI. Usa WinUI 3 para la interfaz,
+Win2D para dibujar, NAudio 3 para el audio (WASAPI compartido y exclusivo, ASIO dúplex y
+teclados MIDI) y MeltySynth para tocar SoundFonts (.sf2).
+
+## Cómo abrirlo
+
+- Doble clic en **`Iniciar Onda Studio.cmd`**: compila lo que haga falta y abre la app.
+- O abre **`OndaStudio.slnx`** en Visual Studio 2026, elige la plataforma **x64** y pulsa F5.
+
+Requisitos: .NET SDK 10 o posterior. Los paquetes NuGet vienen de nuget.org; el
+`nuget.config` de esta carpeta lo habilita solo para esta solución.
+
+## Estructura
+
+```
+OndaStudio/
+├─ OndaStudio.slnx · Directory.Build.props · nuget.config · Iniciar Onda Studio.cmd
+├─ src/
+│  ├─ OndaStudio.Core/            Lógica pura, sin Windows ni NAudio (se prueba fácil)
+│  │  ├─ Audio/                     WAV en streaming y su reparación, picos, conversión, efectos (ClipDsp)
+│  │  ├─ Editing/                   Historial (50 pasos), ediciones de clips y presets de edición
+│  │  ├─ Midi/MidiCore.cs           Instrumentos GM, programación de notas, grabador MIDI, cuantizar
+│  │  ├─ Mixing/Mixing.cs           Ley de paneo, búfer circular sin bloqueos, tempo, metrónomo
+│  │  └─ Project/ProjectModel.cs    Proyecto, pistas, clips y notas (.ondaproj en JSON)
+│  ├─ OndaStudio.Audio/           Motor de audio (NAudio 3)
+│  │  ├─ Engine/AudioEngine.cs      Mezcla, transporte, lectura desde disco, grabación compensada
+│  │  ├─ Engine/EngineParts.cs      Mapa reloj↔línea de tiempo, lector de pistas, escritor de tomas
+│  │  ├─ Input/WasapiInput.cs       Captura WASAPI (compartida o exclusiva, RAW, marcas QPC)
+│  │  ├─ Output/WasapiOutput.cs     Salida WASAPI propia (reloj maestro del motor)
+│  │  ├─ Devices/AsioDuplexDevice   ASIO con entrada y salida en el mismo ciclo
+│  │  ├─ Devices/SimulatedAudioDevice  Dispositivo simulado con lazo salida→entrada (pruebas)
+│  │  ├─ Files/AudioFiles.cs        Importar/exportar con ffmpeg (WAV, MP3, FLAC, OGG, M4A)
+│  │  ├─ Midi/                      Sintetizadores (SoundFont e integrado), teclados MIDI, archivos .mid
+│  │  └─ DeviceCatalog.cs, Engine/RecordingFiles.cs, Engine/PeakMeter.cs
+│  └─ OndaStudio.App/             Interfaz WinUI 3
+│     ├─ MainWindow.xaml(.cs)       Pistas, línea de tiempo, panel lateral y transporte
+│     ├─ ViewModels/                Ventana principal y pistas (MVVM)
+│     ├─ Controls/                  Línea de tiempo, editor de notas (piano roll) y medidores con Win2D
+│     └─ Services/                  Preferencias, registro, autoprueba, captura de pantalla
+├─ tools/                          ffmpeg.exe y ffprobe.exe (conversión de formatos)
+└─ tests/OndaStudio.Tests/        Pruebas xUnit (núcleo, motor, edición, MIDI, hardware opcional)
+```
+
+## Fases
+
+| Fase | Contenido | Estado |
+|---|---|---|
+| 1 | Base y motor: grabar y reproducir directo a disco, medidor y onda en tiempo real | Lista |
+| 2 | Multipista, controles por pista, mezcla en tiempo real, compensación de latencia, metrónomo | Lista |
+| 3 | Edición de clips, efectos, exportación WAV/MP3/FLAC/OGG | Lista (revisada) |
+| 4 | MIDI: entrada, pistas, SoundFont y Piano Roll · flechas · presets de edición | **Para probar** |
+
+## La ventana
+
+- **Arriba, el menú** (Archivo, Editar, Pistas, MIDI, Ver, Ayuda) con las acciones de proyecto
+  y las ayudas «Cómo grabar», «Cómo editar y exportar» y «Cómo usar MIDI».
+- **La barra principal** tiene lo que se usa todo el tiempo:
+  - **Reproducir** y **Grabar**, grandes y con texto.
+  - El reloj con compás y tiempo.
+  - El **tempo**, que se cambia desde su desplegable. Incluye «marcar el tempo» con clics.
+  - El **Clic**: el botón lo enciende y su flecha abre el volumen y el conteo previo.
+- **Los ajustes están en desplegables**, a la derecha de la barra:
+  - **Grabación**: calidad, frecuencia del proyecto y límite de tiempo.
+  - **Audio**: micrófono, salida, **teclado MIDI** y **sonido de las pistas MIDI** (SoundFont
+    o integrado). Las opciones avanzadas (sistema, búfer, panel ASIO y ajuste fino de
+    latencia) quedan plegadas.
+- **Grabar es directo**: si ninguna pista está armada, se arma sola la seleccionada; si no
+  hay pistas, se crea una.
+- **Volver a grabar actualiza la misma pista**: la toma nueva **reemplaza** el tramo que
+  ocupa (no se superpone ni se mezcla con la anterior); lo que había antes y después se
+  conserva. Mientras grabas, la toma vieja suena hasta el punto de grabación (para entrar a
+  tiempo) y desde ahí se calla y se va borrando en pantalla. Ctrl+Z recupera la anterior: los
+  archivos nunca se borran. Vale igual para pistas MIDI.
+- **Siempre dentro de la pantalla**: se abre donde la dejaste (si ese lugar sigue visible),
+  centrada si cabe, o maximizada si la pantalla es más chica (por ejemplo 1920 × 1080 al
+  150 %), sin tapar la barra de tareas. En ventanas angostas, Grabación y Audio muestran solo
+  su ícono.
+- Mientras no haya nada grabado, una guía de 3 pasos explica cómo empezar.
+- El nivel general (master) se ve abajo a la derecha.
+
+## Fase 4: MIDI
+
+**Teclado MIDI**
+- Se elige en **Audio › Teclado MIDI** (se recuerda por nombre). Cualquier teclado o
+  controlador USB que Windows reconozca.
+- Lo que tocas suena en la **pista MIDI armada** (●) o, si no hay ninguna, en la
+  **seleccionada**. Así puedes probar sonidos sin grabar.
+
+**Pistas MIDI**
+- *Pistas › Agregar pista MIDI* (Ctrl+Mayús+T) o *MIDI › Agregar pista de batería*.
+- Cada pista elige su **instrumento** en la cabecera (piano, órganos, guitarras, bajos,
+  cuerdas, metales, vientos, sintetizadores, pads y batería General MIDI).
+- Volumen, paneo, M, S, medidor, mover, dividir, duplicar, copiar y deshacer funcionan igual
+  que en las pistas de audio.
+
+**Grabar MIDI**
+- Arma la pista MIDI y pulsa **Grabar** (R). El micrófono no se abre si solo grabas MIDI.
+- Cada nota se coloca **donde la estabas escuchando**: el motor convierte el instante en que
+  llega la nota a la posición que sonaba (la misma compensación de latencia que el audio).
+- El **pedal de sostén** alarga las notas. Las notas tocadas apenas antes del punto de
+  grabación (anticipando el tiempo) entran en él; las del conteo previo se descartan.
+- Puedes grabar audio y MIDI a la vez (por ejemplo, voz y teclado).
+
+**Sonido**
+- **Sintetizador integrado**: funciona sin instalar nada (modelos por familia de
+  instrumentos y una batería sintetizada).
+- **SoundFont (.sf2)**: *MIDI › Elegir SoundFont* o arrastra el archivo a la ventana. Con un
+  SoundFont General MIDI los instrumentos suenan realistas (motor MeltySynth, con reverb y
+  chorus). Se recuerda para la próxima vez.
+
+**Editor de notas (piano roll)**
+- Se abre con **doble clic** en un clip MIDI, con **E** o con el botón **Notas**. Doble clic
+  en una pista MIDI vacía crea un clip de 4 compases.
+- **Clic** escribe una nota y arrastrando eliges su duración. **Arrastra** una nota para
+  moverla (tiempo y altura) y su **borde derecho** para cambiar la duración. **Clic derecho**
+  la borra.
+- **Ctrl/Mayús + arrastrar** selecciona varias. **Alt** desactiva el ajuste a la cuadrícula.
+- Cuadrícula de 1/4 a 1/32 y tresillos, **Cuantizar** (Q), transponer (↑ ↓, Mayús = octava),
+  mover (← →), copiar/pegar/duplicar (Ctrl+C/V/D).
+- Abajo, el **carril de velocidad**: arrastra el tallo de una nota para cambiar su fuerza.
+- El teclado de la izquierda suena al hacer clic. Las notas se oyen al escribirlas.
+- Si una nota pasa del final del clip, el clip se alarga solo. Lo editado se oye en el
+  siguiente paso del bucle, sin detener la reproducción.
+
+**Archivos MIDI**
+- *Archivo › Importar* o arrastrar un `.mid`: crea una pista por canal (el canal 10 es
+  batería), respeta los cambios de tempo y, en un proyecto vacío, adopta su tempo y compás.
+- *MIDI › Exportar las pistas MIDI (.mid)*. Al **exportar audio**, las pistas MIDI se
+  sintetizan dentro de la mezcla.
+
+## Mover con el teclado
+
+- **← →** mueven los clips seleccionados: un tiempo con «Ajustar», 10 ms sin él; **Ctrl** un
+  compás; **Mayús** 1 ms (alineación fina). Sin clips seleccionados, mueven el cursor.
+- **↑ ↓** llevan los clips a la pista de arriba o de abajo (audio con audio, MIDI con MIDI).
+  Sin clips seleccionados, cambian la pista seleccionada.
+- **Alt+↑ / Alt+↓** cambian el orden de la pista seleccionada.
+- **Ctrl+clic** agrega o quita clips de la selección; **Ctrl+A** los selecciona todos. Si
+  arrastras uno de los seleccionados, se mueven todos juntos.
+- Pulsar varias veces seguidas una flecha se deshace de una sola vez con Ctrl+Z.
+
+## Presets de edición
+
+- El botón **Presets** (y el menú del clip con clic derecho) aplica una combinación lista a
+  todos los clips de audio seleccionados: *Voz clara*, *Podcast / locución*, *Voz cálida*,
+  *Guitarra acústica*, *Bajo con cuerpo*, *Batería con pegada*, *Quitar retumbe*,
+  *Teléfono / radio vieja*, *Fundido suave* y *Sin efectos*.
+- En **Efectos** se elige un preset como punto de partida, se retoca y se puede **guardar
+  como preset propio** (con o sin fundidos). Los propios aparecen primero (★).
+- Los presets solo cambian ganancia, ecualizador, compresor y, si lo indican, fundidos: el
+  archivo original no se toca y todo se puede deshacer.
+
+## Fase 3: edición y exportación
+
+- Importar WAV, MP3, FLAC, OGG o M4A (se convierten a la frecuencia del proyecto con ffmpeg).
+- Clips: mover, recortar desde los bordes, dividir (S), duplicar, cortar/copiar/pegar,
+  silenciar, fundidos, y 50 pasos de deshacer/rehacer.
+- Efectos por clip, sin destruir el original: amplificar, invertir polaridad, ecualizador de
+  3 bandas, compresor y normalizar a −1 dBFS.
+- Selección temporal (Mayús + arrastrar en la regla), bucle (L) y exportación de la mezcla
+  o de la selección a WAV (16/24/32 bits), MP3, FLAC u OGG, con protección contra saturación.
+
+## Fase 2: qué hace
+
+**Proyectos**
+- Cada proyecto es una carpeta con su archivo `.ondaproj` y una subcarpeta `Audio`.
+  Se guarda solo y se vuelve a abrir el último al iniciar la app.
+- Si la app se cierra de golpe mientras graba, al abrir el proyecto la toma se repara y
+  vuelve a su pista, en el punto donde empezó la grabación.
+
+**Pistas**
+- Pistas mono o estéreo, cada una con:
+  - nombre y color;
+  - **M** (silenciar), **S** (solo) y **●** (armar para grabar);
+  - entrada del dispositivo;
+  - volumen de −60 a +6 dB y paneo;
+  - medidor. Con la pista armada, el medidor muestra el nivel de su entrada.
+- Varias pistas armadas graban a la vez, cada una desde su entrada. Por ejemplo, con una
+  interfaz de 2 entradas: voz por la 1 y guitarra por la 2.
+- El paneo de las pistas mono usa potencia constante (−3 dB en el centro); el de las
+  estéreo, balance.
+
+**Mezcla en tiempo real**
+- Las pistas se leen desde disco por adelantado, en un hilo aparte. El hilo de audio no
+  espera nunca al disco, a la interfaz ni a ningún bloqueo.
+- Los cambios de volumen, paneo, M y S se oyen al instante, sin cortes.
+
+**Compensación automática de latencia**
+- La salida es el reloj maestro. En cada bloque, el motor anota qué posición de la línea
+  de tiempo va a sonar y en qué instante.
+- Cada bloque grabado trae el instante en que entró al micrófono. En WASAPI es la marca
+  QPC del dispositivo; en ASIO se usan las latencias que informa el driver. Con eso se
+  calcula qué estaba escuchando el músico y la toma se coloca exactamente ahí.
+- Si el dispositivo pierde datos, o si la entrada y la salida son aparatos distintos con
+  relojes que se separan, el motor rellena o recorta automáticamente para mantener la
+  toma alineada.
+- **Ajuste fino de latencia (ms)** para los casos raros en que el driver informe mal su
+  latencia.
+
+**Metrónomo**
+- BPM de 20 a 300 y compás 2/4, 3/4, 4/4, 5/4, 6/8, 7/8 o 12/8.
+- Acento en el primer tiempo y volumen ajustable.
+- El clic depende solo de la posición, así que es exacto a la muestra.
+- Puede sonar siempre o solo durante el **conteo previo** (0, 1 o 2 compases). Los clics
+  del conteo no quedan en la toma.
+
+**Línea de tiempo**
+- Regla con compases y tiempo, rejilla de compases y tiempos, y la onda de cada clip.
+- Las tomas se dibujan mientras se graban.
+- Clic para mover el cursor; se sigue el cabezal al reproducir.
+- Zoom con Ctrl+rueda. Desplazamiento con Mayús+rueda, con la rueda sobre la regla o con
+  la barra horizontal.
+- **Importar audio o MIDI** en el cursor, también arrastrándolo a la ventana. El audio se
+  copia (convertido) a la carpeta del proyecto.
+
+### Atajos
+
+| Acción | Tecla |
+|---|---|
+| Grabar en las pistas armadas / terminar | R |
+| Reproducir / detener | Espacio |
+| Metrónomo · bucle | C · L |
+| Ir al inicio / al final | Inicio / Fin |
+| Mover clips (o el cursor) · un compás · 1 ms | ← → · Ctrl+← → · Mayús+← → |
+| Clips a la pista de arriba / abajo | ↑ ↓ |
+| Subir / bajar la pista seleccionada | Alt+↑ / Alt+↓ |
+| Seleccionar varios clips · todos | Ctrl+clic · Ctrl+A |
+| Dividir · duplicar · silenciar · eliminar | S · Ctrl+D · M · Supr |
+| Deshacer · rehacer | Ctrl+Z · Ctrl+Y |
+| Agregar pista mono · MIDI | Ctrl+T · Ctrl+Mayús+T |
+| Editor de notas | E o doble clic en el clip |
+| Acercar / alejar · ver todo | + / − · F |
+| Proyecto nuevo / abrir · importar · exportar | Ctrl+N / Ctrl+O · Ctrl+I · Ctrl+E |
+| Todos los atajos | F1 |
+
+## Pruebas
+
+```powershell
+dotnet test tests/OndaStudio.Tests
+```
+
+67 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
+posiciones conocidas suena por la salida simulada, vuelve por la entrada con latencias de
+45 ms y 150 ms, y se graba en otra pista. Los impulsos grabados deben caer en la misma
+muestra que los originales. Las de MIDI comprueban que una nota tocada se coloca en la
+muestra que sonaba, el pedal de sostén, que no queden notas colgadas al saltar, la ida y
+vuelta de archivos .mid con tempo, y que la exportación incluya las pistas MIDI.
+
+Prueba opcional con tu salida real (envía silencio, no suena nada):
+
+```powershell
+$env:ONDA_HW_TESTS = "1"; dotnet test tests/OndaStudio.Tests --filter HardwareSmokeTests
+```
+
+Autoprueba de la app real con el dispositivo simulado (56 comprobaciones). Graba una guía
+con conteo previo, graba otra pista encima y mide la alineación. Después prueba la mezcla,
+las ediciones y la exportación, las flechas, los presets, MIDI en vivo y grabado, el editor
+de notas y los archivos .mid, y vuelve a abrir el proyecto. No abre el micrófono ni los
+teclados MIDI y no cambia tus preferencias:
+
+```powershell
+& "<carpeta de compilados>\OndaStudio.exe" --selftest "C:\ruta\de\salida"
+```
+
+## Notas
+
+- Todavía no hay monitoreo de la entrada por software (escucharte a través de la app).
+  Si tu micrófono o interfaz tiene salida de audífonos con monitoreo directo, como el
+  Yeti, úsala: no tiene latencia.
+- La frecuencia del proyecto se elige antes de la primera grabación (las notas MIDI se
+  guardan en muestras, así que también la fijan).
+- `tools/ffmpeg.exe` y `tools/ffprobe.exe` (compilación «essentials» de gyan.dev, licencia
+  GPL en `tools/LICENSE`) se copian junto a la app para importar y exportar formatos.
+- Para instrumentos realistas hace falta un SoundFont General MIDI (.sf2); no viene incluido.
+- Si la carpeta del proyecto tiene una ruta muy larga, los compilados van a
+  `%LOCALAPPDATA%\OndaStudio.Build` para no pasar del límite de 260 caracteres de Windows.
+- Preferencias y registro de errores: `%LOCALAPPDATA%\OndaStudio\`.
+  Proyectos: `Música\Onda Studio\Proyectos`.

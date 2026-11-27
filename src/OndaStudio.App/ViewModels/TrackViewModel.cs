@@ -1,0 +1,273 @@
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Xaml.Media;
+using OndaStudio.Audio.Engine;
+using OndaStudio.Core.Audio;
+using OndaStudio.Core.Midi;
+using OndaStudio.Core.Project;
+using Windows.UI;
+
+namespace OndaStudio.App.ViewModels;
+
+/// <summary>Un clip en pantalla: sus datos, la ruta completa (vacía en MIDI) y los picos para dibujarlo.</summary>
+public sealed class ClipView(ClipData data, string fullPath)
+{
+    public ClipData Data { get; } = data;
+    public string FullPath { get; } = fullPath;
+    public bool IsMidi => Data.IsMidi;
+    public string Title => Data.Name ?? (IsMidi ? "Clip MIDI" : Path.GetFileNameWithoutExtension(FullPath));
+    public PeakStore? Peaks { get; set; }
+}
+
+/// <summary>Una pista: nombre, controles de mezcla, armado para grabar, entrada y sus clips.</summary>
+public sealed class TrackViewModel : ObservableObject
+{
+    public static readonly string[] Palette = ["#38BDF8", "#A78BFA", "#F472B6", "#34D399", "#FBBF24", "#FB923C", "#60A5FA", "#F87171"];
+    private const double MeterWidth = 236;
+
+    private readonly Action _changed;
+    private readonly Action<TrackViewModel> _armChanged;
+
+    public TrackViewModel(TrackData data, Action changed, Action<TrackViewModel> armChanged)
+    {
+        Data = data;
+        _changed = changed;
+        _armChanged = armChanged;
+        Mix = new TrackMix
+        {
+            Gain = GainOf(data.VolumeDb),
+            Pan = (float)data.Pan,
+            Mute = data.Mute,
+            Solo = data.Solo,
+        };
+        Color = ParseColor(data.Color);
+        ColorBrush = new SolidColorBrush(Color);
+    }
+
+    public TrackData Data { get; }
+    public TrackMix Mix { get; }
+    public List<ClipView> Clips { get; } = [];
+    public string Id => Data.Id;
+    public int Channels => Data.Channels;
+    public bool IsMidi => Data.IsMidi;
+    public bool IsAudio => !Data.IsMidi;
+    public string ChannelsLabel => IsMidi ? "Pista MIDI · " + GeneralMidi.NameOf(Data.Program, Data.Drums) : Channels == 1 ? "Pista mono" : "Pista estéreo";
+    public string ArmToolTip => IsMidi ? "Armar para grabar desde el teclado MIDI" : "Armar para grabar (muestra el nivel de su entrada)";
+
+    // ---------- instrumento (pistas MIDI) ----------
+
+    private static readonly string[] Names = GeneralMidi.Instruments.Select(i => i.Name).ToArray();
+
+    public IReadOnlyList<string> InstrumentNames => Names;
+
+    /// <summary>Se avisa al cambiar de instrumento (el motor reconstruye la pista).</summary>
+    public Action<TrackViewModel>? InstrumentChanged { get; set; }
+
+    public int InstrumentIndex
+    {
+        get => GeneralMidi.IndexOf(Data.Program, Data.Drums);
+        set
+        {
+            if (value < 0 || value >= GeneralMidi.Instruments.Count || value == InstrumentIndex) return;
+            var instrument = GeneralMidi.Instruments[value];
+            Data.Program = instrument.Program;
+            Data.Drums = instrument.Drums;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ChannelsLabel));
+            InstrumentChanged?.Invoke(this);
+            _changed();
+        }
+    }
+    private double _laneHeight = MainViewModel.TrackHeight;
+    public double LaneHeight { get => _laneHeight; set => SetProperty(ref _laneHeight, value); }
+    public Color Color { get; }
+    public SolidColorBrush ColorBrush { get; }
+    public long EndFrame => Clips.Count == 0 ? 0 : Clips.Max(c => c.Data.End);
+
+    public string Name
+    {
+        get => Data.Name;
+        set
+        {
+            string v = string.IsNullOrWhiteSpace(value) ? Data.Name : value.Trim();
+            if (v == Data.Name) return;
+            Data.Name = v;
+            OnPropertyChanged();
+            _changed();
+        }
+    }
+
+    public double VolumeDb
+    {
+        get => Data.VolumeDb;
+        set
+        {
+            double v = Math.Round(Math.Clamp(value, -60, 6), 1);
+            if (v == Data.VolumeDb) return;
+            Data.VolumeDb = v;
+            Mix.Gain = GainOf(v);
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(VolumeText));
+            _changed();
+        }
+    }
+
+    public string VolumeText => Data.VolumeDb <= -60 ? "−∞ dB" : $"{Data.VolumeDb:+0.0;−0.0;0.0} dB";
+
+    /// <summary>Paneo en la interfaz: −100 (izquierda) a 100 (derecha).</summary>
+    public double PanPercent
+    {
+        get => Math.Round(Data.Pan * 100);
+        set
+        {
+            double v = Math.Clamp(Math.Round(value), -100, 100) / 100;
+            if (v == Data.Pan) return;
+            Data.Pan = v;
+            Mix.Pan = (float)v;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PanText));
+            _changed();
+        }
+    }
+
+    public string PanText => Data.Pan == 0 ? "C" : Data.Pan < 0 ? $"I {-Data.Pan * 100:0}" : $"D {Data.Pan * 100:0}";
+
+    public bool Mute
+    {
+        get => Data.Mute;
+        set
+        {
+            if (value == Data.Mute) return;
+            Data.Mute = value;
+            Mix.Mute = value;
+            OnPropertyChanged();
+            _changed();
+        }
+    }
+
+    public bool Solo
+    {
+        get => Data.Solo;
+        set
+        {
+            if (value == Data.Solo) return;
+            Data.Solo = value;
+            Mix.Solo = value;
+            OnPropertyChanged();
+            _changed();
+        }
+    }
+
+    public bool Armed
+    {
+        get => Data.Armed;
+        set
+        {
+            if (value == Data.Armed) return;
+            Data.Armed = value;
+            OnPropertyChanged();
+            _armChanged(this);
+            _changed();
+        }
+    }
+
+    /// <summary>Desarma sin avisar (por ejemplo si la entrada no se pudo abrir).</summary>
+    public void SetArmedSilently(bool armed)
+    {
+        Data.Armed = armed;
+        OnPropertyChanged(nameof(Armed));
+    }
+
+    public ObservableCollection<string> InputOptions { get; } = [];
+
+    public int InputIndex
+    {
+        get => Math.Min(Data.Input, Math.Max(0, InputOptions.Count - 1));
+        set
+        {
+            if (value < 0 || value == Data.Input) return;
+            Data.Input = value;
+            OnPropertyChanged();
+            _changed();
+        }
+    }
+
+    /// <summary>Opciones de entrada según los canales del dispositivo (mono: 1..N; estéreo: pares).</summary>
+    public void RefreshInputOptions(int deviceChannels)
+    {
+        int saved = Data.Input;
+        InputOptions.Clear();
+        int n = Math.Max(1, deviceChannels);
+        if (Channels == 1)
+        {
+            for (int i = 0; i < n; i++) InputOptions.Add($"Entrada {i + 1}");
+        }
+        else if (n == 1)
+        {
+            InputOptions.Add("Entrada 1 (en ambos lados)");
+        }
+        else
+        {
+            for (int i = 0; i + 1 < n; i++) InputOptions.Add($"Entradas {i + 1} y {i + 2}");
+        }
+        Data.Input = Math.Clamp(saved, 0, InputOptions.Count - 1);
+        OnPropertyChanged(nameof(InputIndex));
+    }
+
+    // ---------- medidor ----------
+
+    private double _meterLeft;
+    private double _meterRight;
+
+    public double MeterLeftWidth => _meterLeft * MeterWidth;
+    public double MeterRightWidth => _meterRight * MeterWidth;
+
+    /// <summary>Actualiza el medidor (valores 0..1 en escala de −60 a 0 dB) con caída suave.</summary>
+    public void UpdateMeter(float peakLeft, float peakRight, double dt)
+    {
+        double l = Scale(peakLeft), r = Scale(peakRight);
+        double fall = dt * 0.6;
+        double nl = Math.Max(l, _meterLeft - fall), nr = Math.Max(r, _meterRight - fall);
+        if (Math.Abs(nl - _meterLeft) < 0.002 && Math.Abs(nr - _meterRight) < 0.002) return;
+        _meterLeft = nl;
+        _meterRight = nr;
+        OnPropertyChanged(nameof(MeterLeftWidth));
+        OnPropertyChanged(nameof(MeterRightWidth));
+    }
+
+    private static double Scale(float peak) => peak <= 0 ? 0 : Math.Clamp((Decibels.FromGain(peak) + 60) / 60, 0, 1);
+
+    // ---------- selección ----------
+
+    private bool _isSelected;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (SetProperty(ref _isSelected, value)) OnPropertyChanged(nameof(HeaderBackground));
+        }
+    }
+
+    private static readonly SolidColorBrush Normal = new(Microsoft.UI.ColorHelper.FromArgb(255, 18, 21, 28));
+    private static readonly SolidColorBrush Selected = new(Microsoft.UI.ColorHelper.FromArgb(255, 28, 34, 46));
+
+    public SolidColorBrush HeaderBackground => IsSelected ? Selected : Normal;
+
+    private static float GainOf(double db) => db <= -60 ? 0f : (float)Decibels.ToGain(db);
+
+    private static Color ParseColor(string hex)
+    {
+        try
+        {
+            hex = hex.TrimStart('#');
+            return Microsoft.UI.ColorHelper.FromArgb(255,
+                Convert.ToByte(hex[..2], 16), Convert.ToByte(hex[2..4], 16), Convert.ToByte(hex[4..6], 16));
+        }
+        catch
+        {
+            return Microsoft.UI.ColorHelper.FromArgb(255, 56, 189, 248);
+        }
+    }
+}
