@@ -95,7 +95,7 @@
                     <FontIcon Glyph="&#xE7F6;" FontFamily="{StaticResource IconFont}" FontSize="12" />
                 </ToggleButton>
                 <Button x:Name="FxButton" Width="25" Height="22" MinWidth="0" MinHeight="0" Padding="0" CornerRadius="4" FontSize="10" FontWeight="SemiBold" Content="FX"
-                        Click="Fx_Click" ToolTipService.ToolTip="Efectos de los clips de esta pista (el rack en tiempo real llega en la fase 4)" />
+                        Click="Fx_Click" ToolTipService.ToolTip="Abrir el rack de efectos" />
                 <ToggleButton x:Name="LockButton" Style="{StaticResource TrackToggle}" ToolTipService.ToolTip="Bloquear la pista: no se puede mover, editar ni grabar encima">
                     <FontIcon x:Name="LockIcon" FontFamily="{StaticResource IconFont}" FontSize="11" />
                 </ToggleButton>

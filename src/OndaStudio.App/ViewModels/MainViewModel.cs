@@ -50,6 +50,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         _ui = DispatcherQueue.GetForCurrentThread();
         _settings = SettingsStore.Load();
+        OndaStudio.Audio.Vst3.VstHost.UseCatalog(VstPlugins);
         _backendIndex = Math.Max(0, Array.IndexOf(Backends, _settings.Backend));
         _bufferIndex = Array.IndexOf(Buffers, _settings.BufferMs) is var b && b >= 0 ? b : Array.IndexOf(Buffers, 10.0);
         _bufferTuner = new BufferTuner(_settings.AutoBufferMs);
@@ -83,7 +84,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public TempoMap Tempo => new(Project.Bpm, Project.BeatsPerBar, Project.BeatUnit);
     public string ProjectName => Project.Name;
     public bool HasTracks => Tracks.Count > 0;
-    public bool HasNoTracks => Tracks.Count == 0;
+    public bool HasNoTracks => Tracks.Count == 0 && !HasReferenceVideo;
     public double TracksHeight => Math.Max(1, Tracks.Count * LaneHeight);
     public long ProjectEnd => Tracks.Count == 0 ? 0 : Tracks.Max(t => t.EndFrame);
     public bool IsLoadingPeaks => _loading > 0;
@@ -256,7 +257,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    public bool CanChangeRate => CanEdit && Tracks.All(t => t.Clips.Count == 0);
+    public bool CanChangeRate => CanEdit && !HasReferenceVideo && Tracks.All(t => t.Clips.Count == 0);
 
     public double Bpm
     {
@@ -335,8 +336,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ApplyTempo()
     {
         Engine.Metronome.Tempo = Tempo;
-        Engine.MetronomeEnabled = Project.MetronomeOn;
+        Engine.MetronomeEnabled = Project.MetronomeOn && _rackPreview is null;
         Engine.MetronomeVolume = (float)Project.MetronomeVolume;
+        SyncRackProcessors();
     }
 
     // ---------- estado ----------
@@ -396,7 +398,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public string RecordButtonText => IsRecording ? "Terminar" : "Grabar";
 
     /// <summary>Guía de primeros pasos: hay pistas pero todavía nada grabado.</summary>
-    public bool ShowGettingStarted => HasTracks && !IsRecording && Tracks.All(t => t.Clips.Count == 0);
+    public bool ShowGettingStarted => HasTracks && !HasReferenceVideo && !IsRecording && Tracks.All(t => t.Clips.Count == 0);
 
     // ---------- textos de los botones desplegables ----------
 
@@ -760,6 +762,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         UpdateMonitor();
         RefreshRouting();
+        SyncRackProcessors();
         if (!Engine.IsOpen) return;
         var setups = Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi || t.IsBus ? 2 : t.Channels,
             t.IsAudio ? t.Clips.Select(c => new ClipSource(c.FullPath, c.Data.Start, c.Data.Offset, c.Data.Length, c.Data)).ToList() : [], t.Mix,
@@ -910,7 +913,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void GoToStart() => Seek(0);
 
-    public void GoToEnd() => Seek(ProjectEnd);
+    public void GoToEnd() => Seek(TimelineEnd);
 
     public void ToggleMetronome() => MetronomeOn = !MetronomeOn;
 
@@ -1107,6 +1110,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (!CanEdit) return false;
         StopPlayback();
+        if (HasLiveVst)
+        {
+            IsBusy = true;
+            try { await CaptureCurrentVstStatesAsync(); }
+            finally { IsBusy = false; }
+        }
         if (ProjectPath is not null) SaveNow();
         ProjectData data;
         List<string> recovered;
@@ -1192,6 +1201,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 $"Quedaron abiertas por un cierre inesperado; se repararon y se colocaron en su pista: {string.Join(", ", recovered)}.",
                 InfoBarSeverity.Success);
         }
+        NotifyReferenceVideo();
         TimelineChanged?.Invoke();
         await LoadAllPeaksAsync();
         NotifyEditing();
@@ -1252,16 +1262,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public void SaveNow()
     {
+        const string failure = "⚠ No se pudo guardar el proyecto";
         _saveTimer.Stop();
         if (ProjectPath is null) return;
         try
         {
             ProjectStore.Save(Project, ProjectPath);
+            if (WarningText == failure) WarningText = "";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Log.Write($"No se pudo guardar el proyecto: {ex}");
-            WarningText = "⚠ No se pudo guardar el proyecto";
+            WarningText = failure;
         }
     }
 
@@ -1338,7 +1350,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         Span<float> track = stackalloc float[2];
         bool playing = Engine.IsPlaying;
-        if (playing && !IsRecording && !LoopEnabled && ProjectEnd > 0 && Engine.Position >= ProjectEnd)
+        if (playing && !IsRecording && !LoopEnabled && TimelineEnd > 0 && Engine.Position >= TransportEnd)
         {
             StopPlayback();
             playing = false;
@@ -1427,5 +1439,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (ProjectPath is not null) SaveNow();
         CloseMidiInput();
         Engine.Dispose();
+        DisposeVst();
     }
 }

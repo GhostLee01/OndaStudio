@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\OndaStudio.Audio\OndaStudio.Audio.csproj"
+                      GlobalPropertiesToRemove="Platform;RuntimeIdentifier;SelfContained" />
+    <PackageReference Include="Vst3HostSharp" Version="1.0.568-r" />
+    <None Include="..\..\tools\LICENSE-Vst3HostSharp.txt" Link="LICENSE-Vst3HostSharp.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="GetVstWorkerFiles" Returns="@(VstWorkerFile)">
+    <ItemGroup>
+      <VstWorkerFile Include="$(TargetDir)*.dll;$(TargetDir)*.exe;$(TargetDir)*.json;$(TargetDir)LICENSE-*.txt" />
+    </ItemGroup>
+  </Target>
+</Project>

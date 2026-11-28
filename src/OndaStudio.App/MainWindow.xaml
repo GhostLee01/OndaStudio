@@ -59,6 +59,8 @@
                     <MenuFlyoutItem Text="Importar audio o MIDI…" KeyboardAcceleratorTextOverride="Ctrl+I" Click="Import_Click">
                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B5;" /></MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Importar video de referencia…" Click="ImportVideo_Click" IsEnabled="{x:Bind ViewModel.CanEdit, Mode=OneWay}" />
+                    <MenuFlyoutItem Text="Procesar archivos por lotes…" Click="Batch_Click" />
                     <MenuFlyoutItem Text="Guardar" KeyboardAcceleratorTextOverride="Ctrl+S" Click="Save_Click" />
                     <MenuFlyoutItem Text="Guardar como…" KeyboardAcceleratorTextOverride="Ctrl+Mayús+S" Click="SaveAs_Click" />
                     <MenuFlyoutItem Text="Exportar mezcla…" KeyboardAcceleratorTextOverride="Ctrl+E" Click="Export_Click" IsEnabled="{x:Bind ViewModel.CanExport, Mode=OneWay}" />
@@ -129,6 +131,7 @@
                 <MenuBarItem Title="Ver">
                     <MenuFlyoutItem Text="Cambiar multipista / edición" KeyboardAcceleratorTextOverride="F12" Click="ToggleView_Click" />
                     <MenuFlyoutItem Text="Panel lateral" Click="PanelMenu_Click" />
+                    <MenuFlyoutItem Text="Video de referencia" Click="OpenVideo_Click" IsEnabled="{x:Bind ViewModel.HasReferenceVideo, Mode=OneWay}" />
                     <MenuFlyoutSeparator />
                     <MenuFlyoutItem Text="Acercar a la selección" Click="ZoomSelection_Click" />
                     <MenuFlyoutItem Text="Pistas más altas" Click="ZoomVerticalIn_Click" />
@@ -413,12 +416,12 @@
                 <Button Style="{StaticResource BarButton}" Content="Cancelar" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Click="{x:Bind ViewModel.CancelOperation}" />
             </StackPanel>
             <Border Grid.Column="3" Padding="8,2" CornerRadius="6" Background="#0B0D12" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1"
-                    ToolTipService.ToolTip="Nivel general (master). Clic en las barras para reiniciar picos. LUFS y True Peak llegan en la fase 5.">
+                    ToolTipService.ToolTip="Nivel general. Haz clic en las barras para reiniciar la medición.">
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <win2d:CanvasControl x:Name="MeterCanvas" Width="200" Height="22" ClearColor="Transparent" VerticalAlignment="Center" />
                     <StackPanel Width="170" VerticalAlignment="Center">
                         <TextBlock x:Name="MeterReadout" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{StaticResource MutedBrush}" Text="—" />
-                        <TextBlock FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{StaticResource MutedBrush}" Text="LUFS —   TP —" />
+                        <TextBlock x:Name="LoudnessReadout" FontFamily="{StaticResource MonoFont}" FontSize="10" Foreground="{StaticResource MutedBrush}" Text="I — LUFS   — dBTP" />
                     </StackPanel>
                 </StackPanel>
             </Border>
@@ -436,6 +439,7 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="32" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
@@ -485,7 +489,27 @@
                     </Grid>
                     <win2d:CanvasControl x:Name="RulerCanvas" Grid.Row="0" Grid.Column="1" ClearColor="#12151C" />
 
-                    <ScrollViewer x:Name="TracksScroll" Grid.Row="1" Grid.ColumnSpan="2" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                    <Border Grid.Row="1" Padding="7,3" Background="#171526" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="0,0,1,1"
+                            Visibility="{x:Bind ViewModel.HasReferenceVideo, Mode=OneWay}">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon FontFamily="{StaticResource IconFont}" Glyph="&#xE714;" FontSize="13" Foreground="#C4B5FD" />
+                                <TextBlock Text="Video" FontSize="12" />
+                                <TextBlock Text="{x:Bind ViewModel.ReferenceVideoName, Mode=OneWay}" FontSize="12" MaxWidth="139"
+                                           Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Abrir visor" Padding="8,2" FontSize="12" Click="OpenVideo_Click" />
+                        </Grid>
+                    </Border>
+                    <win2d:CanvasControl x:Name="VideoLane" Grid.Row="1" Grid.Column="1" Height="36" ClearColor="#151425"
+                                         Visibility="{x:Bind ViewModel.HasReferenceVideo, Mode=OneWay}"
+                                         AutomationProperties.Name="Pista de video de referencia" />
+
+                    <ScrollViewer x:Name="TracksScroll" Grid.Row="2" Grid.ColumnSpan="2" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="300" />
@@ -507,7 +531,7 @@
                     </ScrollViewer>
 
                 <!-- Primeros pasos (mientras no haya nada grabado) -->
-                <Border Grid.Row="1" Grid.Column="1" Visibility="{x:Bind ViewModel.ShowGettingStarted, Mode=OneWay}" IsHitTestVisible="False"
+                <Border Grid.Row="2" Grid.Column="1" Visibility="{x:Bind ViewModel.ShowGettingStarted, Mode=OneWay}" IsHitTestVisible="False"
                         HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24" Padding="26,20" CornerRadius="16"
                         Background="#CC12151C" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1">
                     <StackPanel Spacing="12">
@@ -527,7 +551,7 @@
                     </StackPanel>
                 </Border>
 
-                <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Visibility="{x:Bind ViewModel.HasNoTracks, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Visibility="{x:Bind ViewModel.HasNoTracks, Mode=OneWay}" HorizontalAlignment="Center" VerticalAlignment="Center"
                             Spacing="10" Padding="32,28" CornerRadius="16" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource PanelBorderBrush}" BorderThickness="1">
                     <FontIcon Glyph="&#xE720;" FontFamily="{StaticResource IconFont}" FontSize="36" Foreground="{StaticResource AccentFillBrush}" />
                     <TextBlock Text="Este proyecto no tiene pistas" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" />
@@ -541,7 +565,7 @@
                     </StackPanel>
                 </StackPanel>
 
-                    <ScrollBar x:Name="HScroll" Grid.Row="2" Grid.Column="1" Orientation="Horizontal" IndicatorMode="MouseIndicator" VerticalAlignment="Center" Margin="4,0" />
+                    <ScrollBar x:Name="HScroll" Grid.Row="3" Grid.Column="1" Orientation="Horizontal" IndicatorMode="MouseIndicator" VerticalAlignment="Center" Margin="4,0" />
                 </Grid>
             </Border>
 

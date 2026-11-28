@@ -167,6 +167,55 @@ public sealed class Phase3Tests : IDisposable
         Assert.Equal(96000, imported.SampleRate); Assert.Equal(1, imported.Channels); Assert.InRange(imported.Seconds, .99, 1.03);
     }
 
+    [Theory]
+    [InlineData(".opus", "ogg", "libopus", 48000)]
+    [InlineData(".ogg", "ogg", "libopus", 48000)]
+    [InlineData("", "ogg", "libopus", 48000)]
+    [InlineData(".webm", "webm", "libopus", 48000)]
+    [InlineData(".aac", "adts", "aac", 44100)]
+    [InlineData(".amr", "amr", "libopencore_amrnb", 8000)]
+    [InlineData(".mp4", "mp4", "aac", 44100)]
+    public async Task ImportsLocalVoiceAudioByContentAndPreservesOriginal(string extension, string container, string codec, int encodedRate)
+    {
+        string source = Wave("voice.wav", Enumerable.Range(0, Rate)
+            .Select(i => (float)(0.22 * Math.Sin(2 * Math.PI * 510 * i / Rate))).ToArray());
+        string voice = PathOf("Audio de WhatsApp" + extension), destination = PathOf("project-audio.wav");
+        var command = new System.Diagnostics.ProcessStartInfo(Path.Combine(Tools(), "ffmpeg.exe"))
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true,
+        };
+        foreach (string argument in new[] { "-v", "error", "-nostdin", "-i", source, "-ar", encodedRate.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                     "-c:a", codec, "-f", container, voice })
+            command.ArgumentList.Add(argument);
+        using var process = System.Diagnostics.Process.Start(command)!;
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(process.ExitCode == 0, await error);
+
+        byte[] before = await File.ReadAllBytesAsync(voice);
+        var inspection = await Files.InspectAsync(voice);
+        Assert.False(inspection.HasVideo);
+        Assert.NotNull(inspection.Audio);
+        var audio = await Files.ImportAsync(voice, destination, 44100, 2, inspection: inspection);
+        Assert.Equal(44100, audio.SampleRate);
+        Assert.Equal(2, audio.Channels);
+        Assert.Equal(3, audio.FormatTag);
+        Assert.InRange(audio.Seconds, 0.94, 1.12);
+        Assert.InRange(Read(destination).Max(s => Math.Abs(s)), 0.015f, 0.5f);
+        byte[] after = await File.ReadAllBytesAsync(voice);
+        Assert.Equal(before, after);
+    }
+
+    [Fact]
+    public async Task RejectsNonMediaWithoutPublishingAnOutput()
+    {
+        string source = PathOf("texto.opus"), destination = PathOf("invalid.wav");
+        await File.WriteAllTextAsync(source, "Esto no es audio.");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Files.ImportAsync(source, destination, Rate));
+        Assert.False(File.Exists(destination));
+        Assert.Empty(Directory.GetFiles(_dir, "*.tmp.wav"));
+    }
+
     [Fact]
     public async Task CancelOrMissingSource_PreservesExistingExport()
     {

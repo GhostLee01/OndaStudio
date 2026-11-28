@@ -9,6 +9,8 @@ teclados MIDI) y MeltySynth para tocar SoundFonts (.sf2).
 - Doble clic en **`Iniciar Onda Studio.cmd`**: compila lo que haga falta y abre la app.
 - O abre **`OndaStudio.slnx`** en Visual Studio 2026, elige la plataforma **x64** y pulsa F5.
 
+Al abrirse, Onda Studio muestra una ventana de carga mientras prepara el proyecto y el audio.
+
 Requisitos: .NET SDK 10 o posterior. Los paquetes NuGet vienen de nuget.org; el
 `nuget.config` de esta carpeta lo habilita solo para esta solución.
 
@@ -33,7 +35,7 @@ OndaStudio/
 │  │  ├─ Output/WasapiOutput.cs     Salida WASAPI propia (reloj maestro del motor)
 │  │  ├─ Devices/AsioDuplexDevice   ASIO con entrada y salida en el mismo ciclo
 │  │  ├─ Devices/SimulatedAudioDevice  Dispositivo simulado con lazo salida→entrada (pruebas)
-│  │  ├─ Files/AudioFiles.cs        Importar/exportar con ffmpeg (WAV, MP3, FLAC, OGG, M4A)
+│  │  ├─ Files/AudioFiles.cs        Detectar, importar y exportar audio con FFmpeg
 │  │  ├─ Midi/                      Sintetizadores (SoundFont e integrado), teclados MIDI, archivos .mid
 │  │  └─ DeviceCatalog.cs, Engine/RecordingFiles.cs, Engine/PeakMeter.cs
 │  └─ OndaStudio.App/             Interfaz WinUI 3
@@ -82,8 +84,8 @@ La fase 2 está en curso. Ya está el bloque 1:
 Y el bloque 2, **buses y grupos**:
 
 - **Pistas › Agregar bus auxiliar** (o «+ Pista»): un bus suma los envíos que recibe. Sirve
-  para un efecto compartido (la reverb llega en la fase 4; hoy el bus tiene EQ, volumen,
-  paneo, M y S).
+  para un efecto compartido como la reverb. El bus tiene rack, EQ, volumen,
+  paneo, silencio y solo.
 - **Agregar grupo**: suma varias pistas en una. La pista seleccionada sale por el grupo nuevo;
   elige el grupo en el **Out** de las demás.
 - **Out** (pestaña Vol): Master, un bus o un grupo. Solo aparecen los destinos que no forman un
@@ -105,7 +107,7 @@ El bloque 3 añade **automatización con nodos**:
 - Haz clic para añadir un nodo y arrástralo para moverlo. Con clic derecho puedes teclear su valor o
   eliminarlo. **Esc** cierra la curva. Los cambios se guardan en el proyecto y se deshacen con **Ctrl+Z**.
 - Las curvas de pista siguen la línea de tiempo y funcionan también en pistas MIDI, buses y grupos.
-  Las curvas de clip de audio viajan con el contenido. **Wet/Dry** controla cuánto EQ de pista o cuánto EQ y
+  Las curvas de clip de audio viajan con el contenido. **Wet/Dry** controla cuánto EQ y rack de pista o cuánto EQ y
   compresor del clip se escucha. Las curvas se aplican tanto al reproducir como al exportar.
 
 El bloque 4 añade **fundidos cruzados**.
@@ -126,10 +128,64 @@ El bloque 4 añade **fundidos cruzados**.
 - **Ctrl+X** corta, **Ctrl+C** copia y **Ctrl+V** pega en el cursor o reemplaza la selección.
   **Supr** elimina la selección y cierra el hueco dentro del tramo. **M** silencia la selección.
   **Ctrl+Mayús+V** suma al audio existente desde el cursor o desde el principio de la selección.
-- **Numérico…**, **Normalizar** y los presets procesan el rango seleccionado. Los archivos de origen
+- **Rack…**, **Normalizar** y los presets procesan el rango seleccionado. Los archivos de origen
   se conservan, y cada edición se deshace con **Ctrl+Z**.
 - Alterna entre **Onda**, **Espectrograma** y **Dividida** con el selector. **FFT…** abre un analizador
   flotante que sigue el cursor o el cabezal y muestra el pico en Hz y dBFS.
+
+### Rack de efectos
+
+- Pulsa **FX** en una pista de audio, MIDI, bus o grupo. Agrega, reordena o quita efectos en la
+  ventana flotante. Los cambios se escuchan en directo y se guardan con el proyecto.
+- Cambia entre **Vista gráfica** y **Vista numérica rápida**. Usa **Preescuchar en bucle** y los
+  controles de bypass para comparar el sonido. Los medidores muestran la entrada, la salida y la
+  reducción de ganancia durante el procesamiento en tiempo real.
+- Para procesar un fragmento, selecciona un intervalo en el editor de onda y pulsa **Rack…**.
+  **Aplicar a la selección** escribe un WAV nuevo y conserva las fuentes. Puedes deshacer el cambio
+  con **Ctrl+Z**. **Time Stretch** y **Ajustar loop al BPM** ajustan la duración de este tramo.
+  La preescucha de estos cambios de duración usa la salida predeterminada de Windows.
+- Para capturar un perfil de ruido, selecciona un tramo donde solo se oiga ese ruido. Abre la
+  reducción de ruido y pulsa **Capturar perfil de la selección**. Puedes editar las bandas en la
+  gráfica y guardar el perfil junto con la cadena en **Favoritos**.
+- Los efectos espectrales y de tono introducen latencia de procesamiento en tiempo real.
+  Tenlo en cuenta al mezclar una señal con una copia enviada por otra ruta.
+
+### Video de referencia
+
+Usa **Archivo → Importar video de referencia**, arrastra un video a la multipista o colócalo
+desde **Archivos**. El proyecto guarda una copia H.264 silenciosa y conserva el archivo original.
+Hay un carril de referencia por proyecto. Puedes moverlo con el ratón y abrir el visor desde
+**Ver → Video de referencia**.
+El visor sigue el cursor y el reloj de audio durante la reproducción y los bucles. **Guardar como**
+copia también el video de referencia. El sonido se trabaja por separado con **Importar audio o MIDI**.
+
+### Procesamiento por lotes
+
+Abre **Archivo → Procesar archivos por lotes**, agrega los audios, elige la carpeta de destino y
+selecciona WAV, MP3, FLAC u Ogg. Puedes aplicar una cadena de Favoritos, ajustar la frecuencia y
+normalizar la sonoridad. La protección a −1 dBTP actúa antes de codificar. Si limita la ganancia,
+el resultado puede quedar por debajo del objetivo de LUFS. El lote muestra el resultado por archivo,
+continúa después de errores y conserva las salidas completadas al cancelar.
+
+### Sonoridad del máster
+
+El máster muestra la sonoridad integrada en LUFS y el pico real en dBTP de la mezcla que pasa
+por el transporte. Al señalar la lectura aparecen también las ventanas de 400 ms y 3 s.
+La medición excluye el metrónomo y se reinicia al hacer clic en las barras.
+[ITU-R BS.1770-5](https://www.itu.int/rec/R-REC-BS.1770-5-202311-I) · [EBU R 128](https://tech.ebu.ch/publications/r128)
+
+### Efectos VST3
+
+- Abre **FX → Agregar efecto → VST3** en una pista o un bus. Escanea las carpetas de VST3 de Windows
+  o elige la carpeta donde tienes el efecto. El catálogo se guarda en este equipo.
+- **Abrir editor** muestra la interfaz del plugin. **Parámetros** ofrece los controles numéricos que
+  publica el efecto. **Guardar estado** y **Ctrl+S** incorporan sus ajustes al archivo `.onda`.
+- Cada efecto tiene su propio proceso. Si se cierra o deja de responder, la reproducción sigue
+  con la señal original. Para exportar, la app procesa los efectos activos con su estado guardado
+  y reporta un error si un efecto activo falta o falla.
+- El host admite el efecto principal de cada módulo VST3 de Windows x64 con entrada y salida
+  mono o estéreo. El puente en vivo añade 1024 muestras por instancia. Esa latencia puede
+  desfasar rutas paralelas.
 
 El resto de este documento describe la base (versión 1).
 
@@ -244,7 +300,8 @@ El resto de este documento describe la base (versión 1).
 
 ## Fase 3: edición y exportación
 
-- Importar WAV, MP3, FLAC, OGG o M4A (se convierten a la frecuencia del proyecto con ffmpeg).
+- Importar archivos de audio que FFmpeg pueda decodificar. Se convierten a WAV a la frecuencia
+  del proyecto y se conserva el archivo original.
 - Clips: mover, recortar desde los bordes, dividir (S), duplicar, cortar/copiar/pegar,
   silenciar, fundidos, y 50 pasos de deshacer/rehacer.
 - Efectos por clip, sin destruir el original: amplificar, invertir polaridad, ecualizador de
@@ -305,6 +362,16 @@ El resto de este documento describe la base (versión 1).
 - **Importar audio o MIDI** en el cursor, también arrastrándolo a la ventana. El audio se
   copia (convertido) a la carpeta del proyecto.
 
+### Audio de WhatsApp
+
+Guarda la nota de voz o el adjunto en tu equipo. Para colocarlo en el proyecto, usa
+**Archivo → Importar audio o MIDI** (`Ctrl+I`) o arrástralo a una pista. También puedes
+agregarlo desde **Archivos** y colocarlo después.
+
+Onda Studio reconoce el audio por su contenido, incluso si el archivo no tiene extensión.
+Admite, entre otros, Opus/Ogg, WebM, AAC/M4A, MP4 con solo audio y AMR. La copia editable
+se guarda como WAV dentro del proyecto.
+
 ### Atajos
 
 | Acción | Tecla |
@@ -333,7 +400,7 @@ El resto de este documento describe la base (versión 1).
 dotnet test tests/OndaStudio.Tests
 ```
 
-129 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
+160 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
 posiciones conocidas suena por la salida simulada, vuelve por la entrada con latencias de
 45 ms y 150 ms, y se graba en otra pista. Los impulsos grabados deben caer en la misma
 muestra que los originales. Las de MIDI comprueban que una nota tocada se coloca en la
@@ -345,6 +412,14 @@ hilo de audio no reserve memoria, que los cambios en vivo vayan en rampa sin sal
 cambiar el ruteo mientras suena no corte la reproducción. Las de automatización comparan también
 reproducción y exportación con nodos y fundidos cruzados, y comprueban la persistencia, el recorte y el reinicio del bucle.
 Las del editor de onda cubren el corte y el pegado por muestras, la conservación de las fuentes y el análisis FFT.
+Las de importación comprueban la conversión a WAV de varios formatos y de archivos sin extensión.
+Las del rack comparan mezcla y exportación muestra a muestra, comprueban el perfil de ruido y la
+duración de los loops, y verifican que los efectos no reserven memoria durante el procesamiento.
+Las de la fase 5 comparan LUFS y True Peak con FFmpeg, importan referencias MP4, MKV y MOV,
+y prueban los lotes con errores, cancelación y nombres repetidos.
+Las de VST3 comprueban las colas de audio, el escaneo aislado y el guardado del estado. En Windows
+x64 puedes dar una ruta a un efecto VST3 de prueba mediante `ONDA_VST_TEST_PLUGIN` para probar
+también el procesamiento real y el respaldo a señal original al terminar el proceso del efecto.
 
 Prueba opcional con tu salida real (envía silencio, no suena nada):
 
@@ -352,11 +427,15 @@ Prueba opcional con tu salida real (envía silencio, no suena nada):
 $env:ONDA_HW_TESTS = "1"; dotnet test tests/OndaStudio.Tests --filter HardwareSmokeTests
 ```
 
-Autoprueba de la app real con el dispositivo simulado (113 comprobaciones). Graba una guía
+Autoprueba de la app real con el dispositivo simulado (132 comprobaciones en Windows x64 y 138 con
+`ONDA_VST_TEST_PLUGIN`). Graba una guía
 con conteo previo, graba otra pista encima y mide la alineación. Después prueba la mezcla,
 las ediciones y la exportación, las flechas, los presets, MIDI en vivo y grabado, el editor
 de notas y los archivos .mid, el monitoreo, los buses, grupos y envíos, la automatización, los fundidos cruzados
-y la edición de onda por muestra con el espectrograma y la FFT.
+y la edición de onda por muestra con el espectrograma y la FFT. Verifica también la ventana de
+carga, la importación de una nota de voz, el rack con bypass en vivo y el procesamiento reversible
+de una selección. Incluye la sincronización del video, los medidores y un lote con un archivo inválido.
+Con un VST3 de prueba también abre su editor, procesa audio en el rack, reabre su estado y exporta la mezcla.
 Vuelve a abrir el proyecto. No abre el micrófono ni los
 teclados MIDI y no cambia tus preferencias:
 

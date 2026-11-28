@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using NAudio.Wave;
 using OndaStudio.Audio.Engine;
+using OndaStudio.Audio.Vst3;
 using OndaStudio.Audio.Midi;
 using OndaStudio.Core.Audio;
 using OndaStudio.Core.Editing;
@@ -16,11 +17,12 @@ public enum ExportFormat { Wav, Mp3, Flac, Ogg }
 public sealed record ExportOptions(ExportFormat Format, int SampleRate = 48000, int Bits = 24, int Quality = 192, bool PreventClipping = true);
 public sealed record ExportResult(string Path, double Peak, double AttenuationDb);
 public sealed record MediaInfo(int SampleRate, int Channels, double Seconds);
+public sealed record MediaSourceInfo(MediaInfo? Audio, bool HasVideo, string? AudioCodec, string? Container);
 
 /// <summary>Conversiones fuera del hilo de audio, con archivos temporales y publicación atómica.</summary>
-public sealed class AudioFiles(string toolsFolder)
+public sealed partial class AudioFiles(string toolsFolder)
 {
-    public static readonly string[] Extensions = [".wav", ".mp3", ".flac", ".ogg", ".m4a"];
+    private const string LocalProtocols = "file,crypto,data";
     public bool IsAvailable => File.Exists(Path.Combine(toolsFolder, "ffmpeg.exe")) && File.Exists(Path.Combine(toolsFolder, "ffprobe.exe"));
 
     private async Task<string> RunAsync(string tool, IEnumerable<string> arguments, CancellationToken cancellation)
@@ -51,32 +53,59 @@ public sealed class AudioFiles(string toolsFolder)
 
     public async Task<MediaInfo> ProbeAsync(string path, CancellationToken cancellation = default)
     {
-        var json = await RunAsync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate,channels:format=duration", "-of", "json", Path.GetFullPath(path)], cancellation).ConfigureAwait(false);
-        using var document = JsonDocument.Parse(json);
-        var streams = document.RootElement.GetProperty("streams");
-        if (streams.GetArrayLength() == 0) throw new InvalidDataException("El archivo no contiene una pista de audio.");
-        var stream = streams[0];
-        double seconds = 0;
-        if (document.RootElement.TryGetProperty("format", out var format) && format.TryGetProperty("duration", out var duration))
-            double.TryParse(duration.GetString(), CultureInfo.InvariantCulture, out seconds);
-        return new MediaInfo(int.Parse(stream.GetProperty("sample_rate").GetString()!, CultureInfo.InvariantCulture), stream.GetProperty("channels").GetInt32(), seconds);
+        var info = await InspectAsync(path, cancellation).ConfigureAwait(false);
+        return info.Audio ?? throw new InvalidDataException("El archivo no contiene una pista de audio.");
     }
 
-    public async Task<WavInfo> ImportAsync(string source, string destination, int rate, int? channels = null, CancellationToken cancellation = default)
+    /// <summary>Identifica las pistas por contenido. La portada de un archivo de audio no cuenta como video.</summary>
+    public async Task<MediaSourceInfo> InspectAsync(string path, CancellationToken cancellation = default)
     {
-        if (!Extensions.Contains(Path.GetExtension(source), StringComparer.OrdinalIgnoreCase)) throw new InvalidDataException("Elige WAV, MP3, FLAC, OGG o M4A.");
+        var json = await RunAsync("ffprobe", ["-v", "error", "-protocol_whitelist", LocalProtocols,
+            "-show_entries", "stream=codec_type,codec_name,sample_rate,channels:stream_disposition=attached_pic:format=format_name,duration",
+            "-of", "json", Path.GetFullPath(path)], cancellation).ConfigureAwait(false);
+        using var document = JsonDocument.Parse(json);
+        double seconds = 0;
+        string? container = null, codec = null;
+        if (document.RootElement.TryGetProperty("format", out var format))
+        {
+            if (format.TryGetProperty("duration", out var duration))
+                double.TryParse(duration.GetString(), CultureInfo.InvariantCulture, out seconds);
+            if (format.TryGetProperty("format_name", out var name)) container = name.GetString();
+        }
+        bool hasVideo = false;
+        MediaInfo? audio = null;
+        foreach (var stream in document.RootElement.GetProperty("streams").EnumerateArray())
+        {
+            if (!stream.TryGetProperty("codec_type", out var type)) continue;
+            if (type.GetString() == "video" && !(stream.TryGetProperty("disposition", out var disposition)
+                && disposition.TryGetProperty("attached_pic", out var picture) && picture.GetInt32() != 0))
+                hasVideo = true;
+            if (type.GetString() != "audio" || audio is not null) continue;
+            if (stream.TryGetProperty("codec_name", out var encoding)) codec = encoding.GetString();
+            int sampleRate = stream.TryGetProperty("sample_rate", out var rate)
+                && int.TryParse(rate.GetString(), CultureInfo.InvariantCulture, out int parsedRate) ? parsedRate : 0;
+            int channels = stream.TryGetProperty("channels", out var count) ? count.GetInt32() : 0;
+            audio = new MediaInfo(sampleRate, channels, seconds);
+        }
+        return new MediaSourceInfo(audio, hasVideo, codec, container);
+    }
+
+    public async Task<WavInfo> ImportAsync(string source, string destination, int rate, int? channels = null,
+        CancellationToken cancellation = default, MediaSourceInfo? inspection = null)
+    {
         if (File.Exists(destination)) throw new IOException("El archivo de destino ya existe.");
-        var info = await ProbeAsync(source, cancellation).ConfigureAwait(false);
-        int ch = channels ?? Math.Min(2, info.Channels);
+        inspection ??= await InspectAsync(source, cancellation).ConfigureAwait(false);
+        var info = inspection.Audio ?? throw new InvalidDataException("El archivo no contiene una pista de audio.");
+        int ch = channels ?? Math.Clamp(info.Channels, 1, 2);
         string filter = "aresample=" + rate.ToString(CultureInfo.InvariantCulture) + ":first_pts=0";
         // Vorbis puede entregar un último bloque más corto que la duración indicada por
         // el contenedor. Conserva esa duración en la línea de tiempo rellenando la cola.
-        if (Path.GetExtension(source).Equals(".ogg", StringComparison.OrdinalIgnoreCase) && info.Seconds > 0 && double.IsFinite(info.Seconds))
+        if (inspection.Container == "ogg" && inspection.AudioCodec == "vorbis" && info.Seconds > 0 && double.IsFinite(info.Seconds))
             filter += ",apad=whole_dur=" + info.Seconds.ToString("R", CultureInfo.InvariantCulture);
         string temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp.wav";
         try
         {
-            await RunAsync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", Path.GetFullPath(source),
+            await RunAsync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", LocalProtocols, "-i", Path.GetFullPath(source),
                 "-map", "0:a:0", "-vn", "-ar", rate.ToString(CultureInfo.InvariantCulture), "-ac", ch.ToString(CultureInfo.InvariantCulture),
                 "-af", filter,
                 "-c:a", "pcm_f32le", "-f", "wav", temporary], cancellation).ConfigureAwait(false);
@@ -93,7 +122,8 @@ public sealed class AudioFiles(string toolsFolder)
         project.Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi || t.IsBus ? 2 : t.Channels,
             t.IsMidi || t.IsBus ? [] : t.Clips.Select(c => new ClipSource(ProjectStore.Resolve(projectPath, c.File), c.Start, c.Offset, c.Length, c)).ToArray(),
             new TrackMix { Gain = GainOf(t.VolumeDb), Pan = (float)t.Pan, Mute = t.Mute, Solo = t.Solo,
-                LowDb = (float)t.LowDb, MidDb = (float)t.MidDb, HighDb = (float)t.HighDb },
+                LowDb = (float)t.LowDb, MidDb = (float)t.MidDb, HighDb = (float)t.HighDb,
+                Rack = CreateRack(t, project.SampleRate, project.Bpm) },
             t.IsMidi && !t.IsBus ? MidiSetup(t) : null,
             RoutingOf(t), t.Automation, CrossfadeSpans(t))).ToArray();
 
@@ -138,6 +168,8 @@ public sealed class AudioFiles(string toolsFolder)
         synths ??= SynthFactory.BuiltIn;
         if (from < 0 || to <= from) throw new ArgumentException("Selecciona un intervalo de audio válido.");
         var setups = Setups(project, projectPath);
+        using var monoVst = new VstOfflineScope(project.SampleRate, 1, cancellation);
+        using var stereoVst = new VstOfflineScope(project.SampleRate, 2, cancellation);
         // Las pistas MIDI se sintetizan aquí mismo, con un sintetizador propio para la exportación.
         var tracks = setups.Select(s => new TrackPlayback(s, 1, project.SampleRate, s.Midi is not null ? synths.Create(project.SampleRate) : null)).ToArray();
         try
@@ -146,7 +178,14 @@ public sealed class AudioFiles(string toolsFolder)
             graph.UpdateAudibility();
             for (int i = 0; i < tracks.Length; i++)
             {
-                if (!graph.IsAudible(i) || tracks[i].IsMidi || tracks[i].IsBus) continue;
+                if (!graph.IsAudible(i)) continue;
+                if (project.Tracks[i].Rack is { Bypassed: false } rack && rack.Effects.Any(e => !e.Bypassed && e.Vst is not null))
+                {
+                    int channels = tracks[i].Channels;
+                    tracks[i].Mix.Rack = new RackProcessor(rack, project.SampleRate, channels, project.Bpm,
+                        external: (channels == 1 ? monoVst : stereoVst).Create);
+                }
+                if (tracks[i].IsMidi || tracks[i].IsBus) continue;
                 foreach (var source in tracks[i].Setup.Clips.Where(c => c.Edits?.Muted != true && c.Start < to && c.Start + c.Length > from))
                 {
                     if (!File.Exists(source.Path)) throw new FileNotFoundException("Falta un archivo del proyecto. No se exportó una mezcla incompleta.", source.Path);
@@ -160,7 +199,7 @@ public sealed class AudioFiles(string toolsFolder)
             double peak = 0;
             using var writer = new WavWriter(destination, project.SampleRate, 2, SampleFormat.Float32);
             // Pre-roll limitado para estabilizar los filtros en exportaciones de selección.
-            long start = Math.Max(0, from - project.SampleRate);
+            long start = Math.Max(0, from - Math.Max(project.SampleRate, RackTailFrames(project)));
             for (long position = start; position < to;)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -222,18 +261,7 @@ public sealed class AudioFiles(string toolsFolder)
         {
             double peak = await Task.Run(() => RenderMix(project, projectPath, mixPath, from, to, progress, cancellation, synths), cancellation).ConfigureAwait(false);
             double gain = options.PreventClipping && peak > 0.89125094 ? 0.89125094 / peak : 1;
-            int rate = options.Format == ExportFormat.Mp3 ? Math.Min(48000, options.SampleRate) : options.SampleRate;
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", mixPath, "-ar", rate.ToString(CultureInfo.InvariantCulture) };
-            if (gain < 1) args.AddRange(["-af", "volume=" + gain.ToString("R", CultureInfo.InvariantCulture)]);
-            args.AddRange(options.Format switch
-            {
-                ExportFormat.Wav => ["-c:a", options.Bits == 16 ? "pcm_s16le" : options.Bits == 32 ? "pcm_f32le" : "pcm_s24le", "-f", "wav"],
-                ExportFormat.Mp3 => ["-c:a", "libmp3lame", "-b:a", Math.Clamp(options.Quality, 96, 320) + "k", "-f", "mp3"],
-                ExportFormat.Flac => ["-c:a", "flac", "-sample_fmt", options.Bits == 16 ? "s16" : "s32", "-compression_level", Math.Clamp(options.Quality, 0, 8).ToString(), "-f", "flac"],
-                _ => ["-c:a", "libvorbis", "-q:a", Math.Clamp(options.Quality, 0, 10).ToString(), "-f", "ogg"]
-            });
-            args.Add(encoded);
-            await RunAsync("ffmpeg", args, cancellation).ConfigureAwait(false);
+            await EncodeAsync(mixPath, encoded, options, gain, cancellation).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
             if (File.Exists(destination)) File.Replace(encoded, destination, null);
             else File.Move(encoded, destination);
@@ -244,6 +272,26 @@ public sealed class AudioFiles(string toolsFolder)
             if (File.Exists(mixPath)) File.Delete(mixPath);
             if (File.Exists(encoded)) File.Delete(encoded);
         }
+    }
+
+    private static int EncodingRate(ExportOptions options) => options.Format == ExportFormat.Mp3
+        ? Math.Min(48000, options.SampleRate) : options.SampleRate;
+
+    private Task<string> EncodeAsync(string input, string output, ExportOptions options, double gain, CancellationToken cancellation)
+    {
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-protocol_whitelist", LocalProtocols,
+            "-i", input, "-ar", EncodingRate(options).ToString(CultureInfo.InvariantCulture) };
+        if (gain != 1) args.AddRange(["-af", "volume=" + gain.ToString("R", CultureInfo.InvariantCulture)]);
+        args.AddRange(options.Format switch
+        {
+            ExportFormat.Wav => ["-c:a", options.Bits == 16 ? "pcm_s16le" : options.Bits == 32 ? "pcm_f32le" : "pcm_s24le", "-f", "wav"],
+            ExportFormat.Mp3 => ["-c:a", "libmp3lame", "-b:a", Math.Clamp(options.Quality, 96, 320) + "k", "-f", "mp3"],
+            ExportFormat.Flac => ["-c:a", "flac", "-sample_fmt", options.Bits == 16 ? "s16" : "s32", "-compression_level", Math.Clamp(options.Quality, 0, 8).ToString(), "-f", "flac"],
+            ExportFormat.Ogg => ["-c:a", "libvorbis", "-q:a", Math.Clamp(options.Quality, 0, 10).ToString(), "-f", "ogg"],
+            _ => throw new ArgumentOutOfRangeException(nameof(options)),
+        });
+        args.Add(output);
+        return RunAsync("ffmpeg", args, cancellation);
     }
 }
 

@@ -39,7 +39,7 @@
                 <Button Style="{StaticResource EditorButton}" Content="Fundido entrada" Click="FadeIn_Click" ToolTipService.ToolTip="Sobre la selección o, sin ella, 1 s al principio" />
                 <Button Style="{StaticResource EditorButton}" Content="Fundido salida" Click="FadeOut_Click" ToolTipService.ToolTip="Sobre la selección o, sin ella, 1 s al final" />
                 <Button Style="{StaticResource EditorButton}" Content="Normalizar" Click="Normalize_Click" />
-                <Button Style="{StaticResource EditorButton}" Content="Numérico…" Click="Effects_Click" ToolTipService.ToolTip="Vista numérica rápida: amplificar, fundidos, EQ, compresor y presets" />
+                <Button Style="{StaticResource EditorButton}" Content="Rack…" Click="Effects_Click" ToolTipService.ToolTip="Abrir el rack de la selección" />
                 <Button Style="{StaticResource EditorButton}" Content="Todo" Click="Fit_Click" ToolTipService.ToolTip="Ver el clip entero (F)" />
             </StackPanel>
         </Grid>

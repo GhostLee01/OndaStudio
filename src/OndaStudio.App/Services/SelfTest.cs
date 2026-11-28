@@ -39,6 +39,7 @@ internal static partial class SelfTest
             });
             Check("proyecto-creado", vm.ProjectPath is not null && File.Exists(vm.ProjectPath), vm.ProjectPath);
             Check("motor-abierto", vm.Engine.IsOpen, vm.EngineInfo);
+            Check("carga-inicial-antes-del-proyecto", File.Exists(Path.Combine(folder, "00-carga-inicial.png")));
 
             // 1) Pista guía: tono simulado, conteo de 1 compás, metrónomo encendido.
             vm.Bpm = 120;
@@ -194,6 +195,10 @@ internal static partial class SelfTest
             await V2AutomationAsync(window, folder, check);
             await V2CrossfadesAsync(window, folder, check);
             await V2WaveEditingAsync(window, folder, check);
+            await WhatsAppImportAsync(window, folder, check);
+            await V2RackAsync(window, folder, check);
+            await V2DeliveryAsync(window, folder, check);
+            await V2VstAsync(window, folder, check);
         }
         catch (Exception ex)
         {

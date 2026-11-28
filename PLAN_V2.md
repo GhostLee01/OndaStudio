@@ -14,9 +14,9 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 | 1 | UI Cool Edit, pistas compactas, panel lateral, F12, fundidos y ganancia sobre el clip, `.onda` | Hecha; falta probarla a mano y confirmar |
 | 2 | Monitoreo, buses, automatización, crossfades | En curso: bloques 1 a 4 de 5 implementados, pendiente el cierre |
 | 3 | Editor a nivel de muestra, espectrograma, FFT | Implementada y verificada con audio simulado |
-| 4 | Rack en tiempo real, modo dual, suite DSP | Pendiente |
-| 5 | Video, lotes, LUFS / True Peak | Pendiente |
-| 6 | Host VST3 x64 | Pendiente |
+| 4 | Rack en tiempo real, modo dual, suite DSP | Implementada y verificada con audio simulado |
+| 5 | Video, lotes, LUFS / True Peak | Implementada y verificada con audio simulado |
+| 6 | Host VST3 x64 | Implementada y verificada con un efecto real |
 
 ## Mapa del código (punto de partida)
 - Interfaz: `src/OndaStudio.App/` — `MainWindow.xaml(.cs)`, `MainWindow.V2.cs` (vistas, zoom, guardado),
@@ -290,20 +290,68 @@ y la reapertura de los fragmentos en formato 5. Se revisó la vista dividida en 
 el zoom muestra a muestra y la lectura de un tono de 1,500 Hz en el analizador flotante.
 
 ## Fase 4 — Rack, modo dual y suite DSP
-- [ ] Cadena de efectos en tiempo real por pista/bus y por selección; cadenas en Favoritos.
-- [ ] Selector `Vista Gráfica` / `Vista Numérica Rápida`, sincronizadas.
-- [ ] Ventanas no bloqueantes con Preescuchar en bucle, Bypass y medidores de entrada/salida.
-- [ ] Restauración: reducción de ruido por perfil, clics/pops, De-Esser, Noise Gate.
-- [ ] Espacio y modulación: Reverb, Delay (BPM), Chorus, Flanger.
-- [ ] Filtros, tiempo y tono: EQ paramétrico y gráfico 10/30, filtro FFT, Pitch Shift, Time Stretch, loops a BPM.
-- [ ] Gráficas Win2D: curva EQ 20 Hz–20 kHz ±24 dB con Q y espectro; curva de compresor y GR;
-      perfil de ruido editable; decaimiento y repeticiones.
+- [x] Cadena de efectos en tiempo real por pista/bus y preescucha por selección. Cadenas en Favoritos.
+- [x] Selector `Vista gráfica` / `Vista numérica rápida`, sincronizadas.
+- [x] Ventana no bloqueante con Preescuchar en bucle, Bypass y medidores de entrada/salida.
+- [x] Restauración con perfil de ruido, eliminación de clics y pops, De-Esser y puerta de ruido.
+- [x] Espacio y modulación con Reverb, Delay al BPM, Chorus y Flanger.
+- [x] EQ paramétrico y gráfico de 10/30 bandas, Filtro FFT, Pitch Shift, Time Stretch y ajuste de loops al BPM.
+- [x] Gráficas Win2D de EQ de 20 Hz a 20 kHz (±24 dB) con Q y espectro, curva y reducción del compresor,
+      perfil de ruido editable, decaimiento de reverb y repeticiones de delay.
+
+El rack entra después del EQ de pista y antes del paneo y los envíos. El grafo procesa la misma cadena
+durante la reproducción y la exportación. El campo opcional `TrackData.Rack` se guarda en el formato 5.
+Las cadenas de Favoritos se guardan en las preferencias del equipo.
+
+La ventana se abre con **FX** o desde **Efectos** y **Favoritos**. El rack del editor procesa el tramo
+activo y guarda un WAV nuevo con deshacer. Time Stretch y el ajuste al BPM se aplican a una selección
+y preescuchan el resultado renderizado en la salida predeterminada de Windows. En tiempo real, la
+latencia de los efectos espectrales y de tono puede desfasar rutas paralelas.
+
+La compilación Release x64 quedó sin advertencias. Pasaron 145 pruebas xUnit y 124 comprobaciones de
+la autoprueba. La reproducción y la exportación coincidieron muestra a muestra con racks en una
+pista y un bus. Se comprobó la reapertura de la cadena en un proyecto y se revisaron ambas vistas a
+1920×1080 con escala del 150 %, incluida una ventana de rack de 828 px de ancho.
 
 ## Fase 5 — Video, lotes y medición
-- [ ] Pista de video de referencia (MP4/MKV/MOV) con ventana flotante sincronizada.
-- [ ] Procesamiento por lotes.
-- [ ] LUFS (EBU R128) y True Peak en el master.
+- [x] Pista de video de referencia (MP4/MKV/MOV) con ventana flotante sincronizada.
+- [x] Procesamiento por lotes.
+- [x] LUFS (EBU R128) y True Peak en el máster.
+
+La referencia tiene un carril propio y un inicio editable en muestras. El proyecto guarda una copia
+H.264 silenciosa de 30 fps y hasta 1280×720. El visor sigue el reloj audible, el cursor y los saltos
+del bucle. El original queda disponible en Archivos y **Guardar como** copia el video auxiliar.
+
+El lote produce WAV, MP3, FLAC u Ogg con frecuencia seleccionable. Puede aplicar una cadena de
+Favoritos, ajustar LUFS y atenuar a −1 dBTP antes de codificar. Los errores se informan por archivo,
+los nombres repetidos reciben un sufijo y la cancelación conserva las salidas publicadas.
+
+El máster mide sonoridad integrada con compuertas, sonoridad de 400 ms y 3 s y pico real interpolado.
+Se analiza la mezcla antes del metrónomo. Las barras reinician la medición.
+[ITU-R BS.1770-5](https://www.itu.int/rec/R-REC-BS.1770-5-202311-I) · [EBU R 128](https://tech.ebu.ch/publications/r128)
+
+La compilación Release x64 quedó sin advertencias. Pasaron 156 pruebas xUnit y 131 comprobaciones
+de la aplicación. Se compararon LUFS y pico real con FFmpeg a 44,1, 48 y 96 kHz. Se validó el
+video en pausa y en bucle, el guardado con un bloqueo temporal y un lote con un archivo inválido.
+Se revisaron el visor, el máster y la ventana angosta de lotes a 1920×1080 con escala del 150 %.
 
 ## Fase 6 — VST3
-- [ ] Host VST3 x64: escaneo, carga en el rack, editor del plugin, estado en `.onda`.
-- [ ] Aislamiento de errores (escaneo y ejecución sin tumbar la app).
+- [x] Host de efectos VST3 x64 con escaneo, carga en el rack, editor del plugin y estado en `.onda`.
+- [x] Aislamiento del escaneo y del procesamiento en procesos separados.
+
+El catálogo local se llena desde el selector del rack. Onda Studio inicia un proceso de escaneo
+por módulo y un proceso independiente por instancia activa. El callback intercambia bloques mediante
+dos colas en memoria compartida. Si falta un bloque, usa la señal original con el mismo búfer.
+**Reintentar** vuelve a abrir el efecto con el último estado guardado.
+
+El rack admite la entrada y salida principales de efectos mono o estéreo del módulo VST3 x64.
+**Guardar estado**, **Guardar** y **Guardar como** capturan el estado del plugin. La exportación
+procesa los efectos activos en procesos propios y responde con un error si falla alguno.
+El puente en vivo añade 1024 muestras por instancia, que pueden desfasar rutas paralelas.
+[Vst3HostSharp](https://www.nuget.org/packages/Vst3HostSharp/1.0.568-r)
+
+La compilación Release x64 quedó sin advertencias. Pasaron 160 pruebas xUnit y 138 comprobaciones
+de la aplicación. Con Surge XT Effects se verificaron el procesamiento en vivo, la ventana del
+plugin, el estado al reabrir el proyecto y la exportación WAV. Al terminar su proceso durante la
+prueba, el rack conservó la señal original. Se revisó el rack angosto a escala del 150 %.
+[Surge XT](https://github.com/surge-synthesizer/surge)

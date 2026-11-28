@@ -23,4 +23,5 @@
     <ProjectReference Include="..\..\src\OndaStudio.Audio\OndaStudio.Audio.csproj" />
   </ItemGroup>
 
+  <Import Project="..\..\src\VstWorker.targets" />
 </Project>

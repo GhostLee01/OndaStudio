@@ -1,6 +1,7 @@
 using OndaStudio.Core.Mixing;
 using OndaStudio.Core.Project;
 using OndaStudio.Audio.Files;
+using OndaStudio.Core.Audio;
 
 namespace OndaStudio.Audio.Engine;
 
@@ -19,7 +20,7 @@ internal interface IMixSource
 /// Grafo de mezcla: pistas → buses/grupos → Master. Lo usan igual la reproducción y la exportación, así suenan idéntico.
 /// <list type="bullet">
 /// <item>Las pistas se procesan en orden topológico: un bus va después de todo lo que le llega.</item>
-/// <item>Por pista: señal → EQ → paneo (= punto pre-fader) → volumen (= post-fader) → salida; los envíos toman el punto que corresponda.</item>
+/// <item>Por pista: señal → EQ y rack → paneo → volumen → salida; los envíos toman el punto que corresponda.</item>
 /// <item>Solo: una pista en solo hace sonar los buses a los que llega; un bus o grupo en solo hace sonar las pistas que salen a él.</item>
 /// <item>Volumen, paneo, mute/solo y nivel de envío cambian en rampa (≈5 ms): sin chasquidos al moverlos.</item>
 /// <item>Todo se reserva al construirlo: <see cref="Process"/> no reserva memoria ni se bloquea.</item>
@@ -201,13 +202,20 @@ internal sealed class MixGraph
                 buffer = _buffer.AsSpan(0, n);
                 active = source.Fill(track, buffer, frames, _audible[i]);
             }
+            var rack = track.Mix.Rack;
+            if (rack?.Channels != channels) rack = null;
+            if (!active && playing && rack is not null && !rack.Bypassed)
+            {
+                buffer.Clear();
+                active = true;
+            }
             // Una pista que se acaba de silenciar sigue pasando hasta que su rampa llega a cero.
-            if (active && (_audible[i] || track.Smooth.Audible > 0)) Route(i, track, buffer, frames, master, position, playing);
+            if (active && (_audible[i] || track.Smooth.Audible > 0)) Route(i, track, buffer, frames, master, position, playing, rack);
             if (track.IsBus && active) buffer.Clear();
         }
     }
 
-    private void Route(int i, TrackPlayback track, Span<float> buffer, int frames, Span<float> master, long position, bool playing)
+    private void Route(int i, TrackPlayback track, Span<float> buffer, int frames, Span<float> master, long position, bool playing, RackProcessor? rack)
     {
         int channels = track.Channels;
         int panChannels = track.IsBus || track.Midi is not null ? 2 : track.Setup.Channels;
@@ -215,8 +223,15 @@ internal sealed class MixGraph
         var smooth = track.Smooth;
         var automation = track.Setup.Automation;
         var wetDry = automation?.WetDry;
+        if (playing && mix.Audition is { } audition && audition.Processor.Channels == channels)
+        {
+            int start = (int)Math.Clamp(audition.From - position, 0, frames);
+            int end = (int)Math.Clamp(audition.To - position, 0, frames);
+            if (end > start) audition.Processor.Process(buffer[(start * channels)..(end * channels)]);
+        }
         if (wetDry is { Length: > 0 }) buffer.CopyTo(_dry);
         track.Eq.Process(buffer, mix.LowDb, mix.MidDb, mix.HighDb);
+        rack?.Process(buffer);
 
         // Valores pedidos; los que suenan los siguen en rampa (la primera vez se toman tal cual).
         PanLaw.Gains(mix.Pan, panChannels, out float targetLeft, out float targetRight);

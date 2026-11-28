@@ -73,7 +73,7 @@
                 </Grid.RowDefinitions>
                 <TreeView x:Name="EffectsTree" CanDragItems="True" CanReorderItems="False" SelectionMode="Single"
                           DoubleTapped="Effects_DoubleTapped" DragItemsStarting="Effects_DragStarting" />
-                <TextBlock Grid.Row="1" Style="{StaticResource HintStyle}" FontSize="11" Text="Doble clic: a los clips seleccionados. O arrastra sobre un clip o una pista." />
+                <TextBlock Grid.Row="1" Style="{StaticResource HintStyle}" FontSize="11" Text="Haz doble clic o arrastra un efecto a una pista. El editor permite procesar la selección." />
             </Grid>
 
             <!-- Favoritos -->
@@ -84,7 +84,7 @@
                 </Grid.RowDefinitions>
                 <ListView x:Name="FavoritesList" CanDragItems="True" SelectionMode="Single" ItemContainerStyle="{StaticResource PanelList}"
                           DoubleTapped="Favorites_DoubleTapped" DragItemsStarting="Favorites_DragStarting" />
-                <TextBlock Grid.Row="1" Style="{StaticResource HintStyle}" FontSize="11" Text="Presets propios (★) e incluidos. Las cadenas de efectos llegan en la fase 4." />
+                <TextBlock Grid.Row="1" Style="{StaticResource HintStyle}" FontSize="11" Text="Cadenas del rack y presets de edición de clips." />
             </Grid>
         </Grid>
     </Border>

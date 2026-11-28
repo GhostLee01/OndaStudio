@@ -14,8 +14,6 @@ public sealed record MediaEntry(string Name, string FullPath, MediaKind Kind);
 /// <summary>Onda Studio 2.0: vistas, pestañas de pista, bloqueo, gestos sobre clips y archivos del proyecto.</summary>
 public sealed partial class MainViewModel
 {
-    private static readonly string[] VideoExtensions = [".mp4", ".mkv", ".mov"];
-
     public void StatusMessage(string text) => StatusText = text;
 
     // ---------- vistas ----------
@@ -352,25 +350,24 @@ public sealed partial class MainViewModel
         string before = EditHistory.Snapshot(Project);
         try
         {
-            if (VideoExtensions.Contains(extension)) RegisterMedia(source, name, MediaKind.Video);
-            else if (MidiFiles.Extensions.Contains(extension)) RegisterMedia(KeepMidiCopy(source), name, MediaKind.Midi);
+            if (MidiFiles.Extensions.Contains(extension)) RegisterMedia(KeepMidiCopy(source), name, MediaKind.Midi);
             else
             {
                 IsBusy = true;
                 _operation = new();
                 StatusText = "Importando «" + name + "»…";
-                string folder = ProjectStore.AudioFolder(ProjectPath);
-                Directory.CreateDirectory(folder);
-                string target = Path.Combine(folder, name + "-" + Guid.NewGuid().ToString("N")[..8] + ".wav");
-                await Files.ImportAsync(source, target, Project.SampleRate, null, _operation.Token);
-                RegisterMedia(target, name, MediaKind.Audio);
+                var inspection = await Files.InspectAsync(source, _operation.Token);
+                if (inspection.HasVideo) RegisterMedia(source, name, MediaKind.Video);
+                else
+                {
+                    string folder = ProjectStore.AudioFolder(ProjectPath);
+                    Directory.CreateDirectory(folder);
+                    string target = Path.Combine(folder, name + "-" + Guid.NewGuid().ToString("N")[..8] + ".wav");
+                    await Files.ImportAsync(source, target, Project.SampleRate, cancellation: _operation.Token, inspection: inspection);
+                    RegisterMedia(target, name, MediaKind.Audio);
+                }
             }
-            Project.FormatVersion = ProjectStore.CurrentVersion;
-            History.Record("Agregar archivo", before, Project);
-            SaveNow();
-            NotifyEditing();
-            OnPropertyChanged(nameof(CanChangeRate));
-            StatusText = "«" + name + "» agregado a los archivos del proyecto";
+            FinishMediaAddition(name, before);
         }
         catch (OperationCanceledException) { StatusText = "Importación cancelada"; }
         catch (Exception ex) { ShowError(ex, "No se pudo agregar el archivo"); }
@@ -380,13 +377,23 @@ public sealed partial class MainViewModel
         }
     }
 
+    private void FinishMediaAddition(string name, string before)
+    {
+        Project.FormatVersion = ProjectStore.CurrentVersion;
+        History.Record("Agregar archivo", before, Project);
+        SaveNow();
+        NotifyEditing();
+        OnPropertyChanged(nameof(CanChangeRate));
+        StatusText = "«" + name + "» agregado a los archivos del proyecto";
+    }
+
     /// <summary>Coloca un archivo de la lista en una pista (o en una nueva).</summary>
     public async Task PlaceMediaAsync(MediaEntry entry, TrackViewModel? track = null, long? at = null)
     {
         if (!CanEdit || ProjectPath is null) return;
         if (entry.Kind == MediaKind.Video)
         {
-            ShowMessage("Pista de video", "La reproducción de video de referencia llega en la fase 5. El archivo queda en la lista.", InfoBarSeverity.Informational);
+            await ImportReferenceVideoAsync(entry.FullPath, at);
             return;
         }
         if (entry.Kind == MediaKind.Midi)
@@ -432,11 +439,12 @@ public sealed partial class MainViewModel
     {
         if (!CanEdit || ProjectPath is null) return;
         StopPlayback();
-        SaveNow();
         string path;
         try
         {
             IsBusy = true;
+            await CaptureCurrentVstStatesAsync();
+            SaveNow();
             StatusText = "Copiando el proyecto…";
             var project = EditHistory.Restore(EditHistory.Snapshot(Project));
             string source = ProjectPath;

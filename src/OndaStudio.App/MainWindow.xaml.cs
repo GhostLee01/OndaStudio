@@ -56,23 +56,25 @@ public sealed partial class MainWindow : Window
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
 
         _timeline = new TimelineRenderer(RulerCanvas, LanesCanvas, OverlayCanvas, HScroll, ViewModel);
+        InitializeReferenceVideo();
         EditMenu.Items.Add(_timeline.AutomationMenu("Automatización de clip", () => ViewModel.SelectedTrack, () => ViewModel.SelectedClip));
         TracksMenu.Items.Add(_timeline.AutomationMenu("Automatización de pista", () => ViewModel.SelectedTrack));
         _timeline.EffectsRequested += () => Effects_Click(this, new RoutedEventArgs());
+        _timeline.RackSelectionRequested += () => OpenSelectionRack();
         _pianoRoll = new PianoRollRenderer(PianoRollCanvas, ViewModel);
         foreach (var grid in PianoRollRenderer.Grids) GridCombo.Items.Add(grid.Name);
         GridCombo.SelectedIndex = _pianoRoll.GridIndex;
         ViewModel.PresetsChanged += BuildPresetsMenu;
         BuildPresetsMenu();
         _meter = new LevelMeterRenderer(MeterCanvas);
+        MeterCanvas.Tapped += (_, _) => { ViewModel.Engine.ResetLoudness(); UpdateMeterReadout(); };
         ViewModel.PropertyChanged += OnViewModelChanged;
         CompositionTarget.Rendering += OnRendering;
         AppWindow.Closing += OnClosing;
         InitializeV2();
-        Root.Loaded += async (_, _) =>
+        Root.Loaded += (_, _) =>
         {
             UpdateTitleBarRegions();
-            await ViewModel.InitializeAsync();
             _timeline.Fit();
             Initialized.TrySetResult();
         };
@@ -162,7 +164,7 @@ public sealed partial class MainWindow : Window
     public IntPtr Handle => WindowNative.GetWindowHandle(this);
 
     /// <summary>Se completa cuando el proyecto inicial está cargado (lo usa la autoprueba).</summary>
-    public TaskCompletionSource Initialized { get; } = new();
+    public TaskCompletionSource Initialized { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public void ZoomFit() => FitCurrentView();
 
@@ -204,7 +206,14 @@ public sealed partial class MainWindow : Window
             : $"pico {Decibels.Format(_meter.MaxSeen(0))} · {Decibels.Format(_meter.MaxSeen(1))}";
         if (MeterReadout.Text != text) MeterReadout.Text = text;
         MeterReadout.Foreground = _meter.AnyClip ? new SolidColorBrush(Color.FromArgb(255, 252, 165, 165)) : (Brush)Application.Current.Resources["MutedBrush"];
+        var loudness = ViewModel.Engine.ReadLoudness();
+        LoudnessReadout.Text = $"I {MeterNumber(loudness.IntegratedLufs)} LUFS   {MeterNumber(loudness.TruePeakDb)} dBTP";
+        ToolTipService.SetToolTip(LoudnessReadout,
+            $"Integrada {MeterNumber(loudness.IntegratedLufs)} LUFS\nMomentánea {MeterNumber(loudness.MomentaryLufs)} LUFS\n" +
+            $"Corto plazo {MeterNumber(loudness.ShortTermLufs)} LUFS\nPico real {MeterNumber(loudness.TruePeakDb)} dBTP");
     }
+
+    private static string MeterNumber(double value) => double.IsFinite(value) ? value.ToString("0.0") : "—";
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -384,18 +393,18 @@ public sealed partial class MainWindow : Window
     {
         if (!ViewModel.CanEdit) return;
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
-        foreach (string extension in Audio.Files.AudioFiles.Extensions.Concat(Audio.Midi.MidiFiles.Extensions)) picker.FileTypeFilter.Add(extension);
+        picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, Handle);
         var files = await picker.PickMultipleFilesAsync();
         foreach (var file in files) await ImportAnyAsync(file.Path, null, null);
         if (files.Count > 0) _timeline.Fit();
     }
 
-    /// <summary>Importa audio o MIDI según la extensión.</summary>
-    private Task ImportAnyAsync(string path, TrackViewModel? track, long? at) =>
+    /// <summary>MIDI usa su lector propio. FFmpeg identifica los demás archivos por contenido.</summary>
+    private Task ImportAnyAsync(string path, TrackViewModel? track, long? at, bool keepVideoReferences = false) =>
         Audio.Midi.MidiFiles.Extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)
             ? ViewModel.ImportMidiAsync(path)
-            : ViewModel.ImportAudioAsync(path, track, at);
+            : ViewModel.ImportAudioAsync(path, track, at, keepVideoReferences);
 
     private void AddMono_Click(object sender, RoutedEventArgs e) => ViewModel.AddTrack(1);
 
@@ -624,7 +633,8 @@ public sealed partial class MainWindow : Window
     private void Root_DragOver(object sender, DragEventArgs e)
     {
         var data = e.DataView.Properties;
-        if (!ViewModel.IsRecording && (data.ContainsKey(SidePanel.MediaKey) || data.ContainsKey(SidePanel.EffectKey) || data.ContainsKey(SidePanel.PresetKey)))
+        if (!ViewModel.IsRecording && (data.ContainsKey(SidePanel.MediaKey) || data.ContainsKey(SidePanel.EffectKey)
+            || data.ContainsKey(SidePanel.PresetKey) || data.ContainsKey(SidePanel.RackEffectKey) || data.ContainsKey(SidePanel.RackFavoriteKey)))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
             e.DragUIOverride.Caption = data.ContainsKey(SidePanel.MediaKey) ? "Colocar en la pista" : "Aplicar al clip";
@@ -655,19 +665,19 @@ public sealed partial class MainWindow : Window
             await ViewModel.LoadSoundFontAsync(soundFont.Path);
             return;
         }
-        var known = Audio.Files.AudioFiles.Extensions.Concat(Audio.Midi.MidiFiles.Extensions).ToArray();
-        var media = files.Where(f => known.Contains(f.FileType, StringComparer.OrdinalIgnoreCase)).ToList();
-        var videos = files.Where(f => MediaExtensions.Contains(f.FileType, StringComparer.OrdinalIgnoreCase) && !media.Contains(f)).ToList();
-        foreach (var video in videos) await ViewModel.AddMediaAsync(video.Path);
-        if (media.Count == 0 && videos.Count > 0) return;
-        if (media.Count == 0)
+        if (files.Count == 0)
         {
-            ViewModel.ShowMessage("Formato no admitido", "Importa WAV, MP3, FLAC, OGG, M4A o MIDI (.mid). Un SoundFont (.sf2) cambia el sonido de las pistas MIDI.", InfoBarSeverity.Informational);
+            ViewModel.ShowMessage("Elige archivos", "Puedes soltar audios, videos, archivos MIDI o un proyecto .onda.", InfoBarSeverity.Informational);
             return;
         }
         var point = e.GetPosition(OverlayCanvas);
         var target = _timeline.DropTarget(point);
-        foreach (var file in media) await ImportAnyAsync(file.Path, target.Track, target.Frame);
+        long? dropFrame = _timeline.VideoDropFrame(e.GetPosition(VideoLane)) ?? target.Frame;
+        foreach (var file in files)
+        {
+            var liveTrack = target.Track is { } original ? ViewModel.Tracks.FirstOrDefault(t => t.Id == original.Id) : null;
+            await ImportAnyAsync(file.Path, liveTrack, dropFrame, keepVideoReferences: true);
+        }
         _timeline.Fit();
     }
 
@@ -684,8 +694,19 @@ public sealed partial class MainWindow : Window
                 var target = _timeline.DropTarget(point);
                 // Sobre la cabecera: en esa pista, en el cursor.
                 var track = target.Track ?? _timeline.HitClip(point).Track;
-                await ViewModel.PlaceMediaAsync(entry, track, target.Frame);
+                await ViewModel.PlaceMediaAsync(entry, track, _timeline.VideoDropFrame(e.GetPosition(VideoLane)) ?? target.Frame);
             }
+            return true;
+        }
+        var rackTrack = multitrack ? _timeline.DropTarget(point).Track ?? _timeline.HitClip(point).Track : null;
+        if (data.TryGetValue(SidePanel.RackEffectKey, out object? slot) && slot is int kind && RackCatalog.TryGet((RackKind)kind, out _))
+        {
+            AddRackEffect((RackKind)kind, rackTrack);
+            return true;
+        }
+        if (data.TryGetValue(SidePanel.RackFavoriteKey, out object? chain) && chain is string chainName)
+        {
+            if (ViewModel.RackFavorites.FirstOrDefault(f => f.Name == chainName) is { } favorite) LoadRackFavorite(favorite, rackTrack);
             return true;
         }
         var clip = multitrack ? _timeline.HitClip(point).Clip : ViewModel.EditorClip;
@@ -717,6 +738,13 @@ public sealed partial class MainWindow : Window
     private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_closing) return;
+        if (_batchWindow is { IsProcessing: true } batch)
+        {
+            args.Cancel = true;
+            batch.Cancel();
+            ViewModel.ShowMessage("Cancelando el lote", "Las salidas ya guardadas se conservarán. Puedes cerrar cuando termine la cancelación.", InfoBarSeverity.Informational);
+            return;
+        }
         if (ViewModel.IsBusy)
         {
             args.Cancel = true;
@@ -734,17 +762,38 @@ public sealed partial class MainWindow : Window
             Close();
             return;
         }
+        if (ViewModel.HasLiveVst)
+        {
+            if (_finishingClose) { args.Cancel = true; return; }
+            if (!_vstSavedForClose)
+            {
+                args.Cancel = true;
+                _finishingClose = true;
+                ViewModel.StopPlayback();
+                await ViewModel.CaptureCurrentVstStatesAsync();
+                _vstSavedForClose = true;
+                _finishingClose = false;
+                Close();
+                return;
+            }
+        }
         _closing = true;
+        _videoWindow?.Close();
+        _batchWindow?.Close();
+        _rackWindow?.Close();
         CompositionTarget.Rendering -= OnRendering;
         WaveEditor.CloseAnalysis();
         SaveWindowPlacement();
         ViewModel.Dispose();
         RulerCanvas.RemoveFromVisualTree();
         LanesCanvas.RemoveFromVisualTree();
+        VideoLane.RemoveFromVisualTree();
         OverlayCanvas.RemoveFromVisualTree();
         PianoRollCanvas.RemoveFromVisualTree();
         MeterCanvas.RemoveFromVisualTree();
     }
+
+    private bool _vstSavedForClose;
 
     private void UpdateTitleBarRegions()
     {
@@ -757,5 +806,5 @@ public sealed partial class MainWindow : Window
     }
 
     [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
+    internal static extern uint GetDpiForWindow(IntPtr hwnd);
 }

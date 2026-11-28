@@ -42,6 +42,8 @@ public sealed class AppSettings
 
     /// <summary>Presets de edición guardados por el usuario.</summary>
     public List<OndaStudio.Core.Editing.EffectPreset> UserPresets { get; set; } = [];
+    public List<RackFavorite> RackFavorites { get; set; } = [];
+    public List<VstPlugin> VstPlugins { get; set; } = [];
 }
 
 public static class SettingsStore

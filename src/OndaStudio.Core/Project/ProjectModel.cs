@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OndaStudio.Core.Audio;
 
 namespace OndaStudio.Core.Project;
 
@@ -20,6 +21,9 @@ public sealed class ProjectData
 
     /// <summary>Archivos incorporados al proyecto (estén o no colocados en una pista).</summary>
     public List<MediaItem> Media { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReferenceVideo? Video { get; set; }
 }
 
 public enum MediaKind { Audio, Midi, Video }
@@ -95,6 +99,9 @@ public sealed class TrackData
     public double LowDb { get; set; }
     public double MidDb { get; set; }
     public double HighDb { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EffectRack? Rack { get; set; }
 
     /// <summary>Pista MIDI de batería (canal 10 de General MIDI).</summary>
     public bool Drums { get; set; }
@@ -226,13 +233,16 @@ public static class ProjectStore
 
     public static ProjectData Load(string path)
     {
-        var project = JsonSerializer.Deserialize<ProjectData>(File.ReadAllText(path), Options)
-            ?? throw new InvalidDataException("El archivo de proyecto está vacío.");
+        ProjectData project;
+        using (var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete)))
+            project = JsonSerializer.Deserialize<ProjectData>(reader.ReadToEnd(), Options)
+                ?? throw new InvalidDataException("El archivo de proyecto está vacío.");
         if (project.SampleRate < 8000 || project.SampleRate > 384000) throw new InvalidDataException("Frecuencia de proyecto no válida.");
         project.Bpm = Math.Clamp(project.Bpm, 20, 300);
         project.BeatsPerBar = Math.Clamp(project.BeatsPerBar, 1, 16);
         project.Tracks ??= [];
         project.Media ??= [];
+        project.Video = project.Video?.Sanitize();
         project.Media.RemoveAll(m => m is null || string.IsNullOrWhiteSpace(m.File));
         if (project.FormatVersion is < 1 or > CurrentVersion) throw new InvalidDataException("Versión de proyecto no compatible.");
         project.BeatUnit = project.BeatUnit is 2 or 4 or 8 or 16 ? project.BeatUnit : 4;
@@ -252,6 +262,7 @@ public static class ProjectStore
             t.Clips ??= [];
             t.Sends ??= [];
             t.Automation = t.Automation?.Sanitize(clip: false);
+            t.Rack = t.Rack?.Sanitize();
             if (!Enum.IsDefined(t.Kind)) t.Kind = TrackKind.Normal;
             if (t.IsBus)
             {
@@ -305,6 +316,7 @@ public static class ProjectStore
         copy.FormatVersion = CurrentVersion;
         string path = CreateNew(parentFolder, name, copy);
         var files = copy.Tracks.SelectMany(t => t.Clips).Select(c => c.File).Concat(copy.Media.Select(m => m.File))
+            .Concat(copy.Video is { } video ? [video.File] : [])
             .Where(f => !string.IsNullOrEmpty(f) && !Path.IsPathRooted(f)).Distinct(StringComparer.OrdinalIgnoreCase);
         string root = FolderOf(path) + Path.DirectorySeparatorChar;
         foreach (string relative in files)
@@ -320,10 +332,29 @@ public static class ProjectStore
     /// <summary>Guarda de forma atómica (archivo temporal + reemplazo): un corte nunca deja el proyecto a medias.</summary>
     public static void Save(ProjectData project, string path)
     {
-        string tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(project, Options));
-        if (File.Exists(path)) File.Replace(tmp, path, null);
-        else File.Move(tmp, path);
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(project, Options));
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(tmp, path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (attempt < 3 && ex is IOException or UnauthorizedAccessException
+                    && (ex.HResult & 0xffff) is 5 or 32 or 33)
+                {
+                    Thread.Sleep(20 * (attempt + 1));
+                }
+            }
+        }
+        finally
+        {
+            try { File.Delete(tmp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 }
 

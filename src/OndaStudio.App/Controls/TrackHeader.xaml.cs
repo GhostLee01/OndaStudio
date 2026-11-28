@@ -50,7 +50,7 @@ public sealed partial class TrackHeader : UserControl
         InstrumentCombo.Visibility = track.IsMidi ? Visibility.Visible : Visibility.Collapsed;
         // Un bus o grupo no graba, no monitorea ni lleva clips: en su lugar se ve qué le llega.
         var notBus = track.IsBus ? Visibility.Collapsed : Visibility.Visible;
-        ArmButton.Visibility = MonitorButton.Visibility = FxButton.Visibility = RecLabel.Visibility = notBus;
+        ArmButton.Visibility = MonitorButton.Visibility = RecLabel.Visibility = notBus;
         BusInfo.Visibility = track.IsBus ? Visibility.Visible : Visibility.Collapsed;
 
         Bind(NameBox, TextBox.TextProperty, nameof(TrackViewModel.Name), BindingMode.OneWay);

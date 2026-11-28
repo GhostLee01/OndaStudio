@@ -1,0 +1,27 @@
+<Project>
+  <PropertyGroup>
+    <VstWorkerProject>$(MSBuildThisFileDirectory)OndaStudio.VstWorker\OndaStudio.VstWorker.csproj</VstWorkerProject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Platform)' != 'ARM64' And '$(RuntimeIdentifier)' != 'win-arm64'">
+    <ProjectReference Include="$(VstWorkerProject)" ReferenceOutputAssembly="false"
+                      GlobalPropertiesToRemove="Platform;RuntimeIdentifier;SelfContained;TargetFramework" />
+  </ItemGroup>
+  <Target Name="CollectVstWorker" Condition="'$(Platform)' != 'ARM64' And '$(RuntimeIdentifier)' != 'win-arm64'">
+    <MSBuild Projects="$(VstWorkerProject)" Targets="GetVstWorkerFiles" Properties="Configuration=$(Configuration)"
+             RemoveProperties="Platform;RuntimeIdentifier;SelfContained;TargetFramework">
+      <Output TaskParameter="TargetOutputs" ItemName="_VstWorkerFile" />
+    </MSBuild>
+  </Target>
+  <Target Name="CopyVstWorker" AfterTargets="Build" DependsOnTargets="CollectVstWorker"
+          Condition="'$(Platform)' != 'ARM64' And '$(RuntimeIdentifier)' != 'win-arm64'">
+    <Copy SourceFiles="@(_VstWorkerFile)" DestinationFolder="$(OutDir)vst3" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishVstWorker" AfterTargets="ComputeFilesToPublish" DependsOnTargets="CollectVstWorker">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_VstWorkerFile)">
+        <RelativePath>vst3\%(Filename)%(Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>

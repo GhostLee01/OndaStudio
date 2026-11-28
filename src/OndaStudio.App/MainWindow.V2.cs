@@ -18,11 +18,13 @@ public sealed partial class MainWindow
         Side.Attach(ViewModel);
         Side.AddRequested += AddMediaFiles;
         Side.EffectInvoked += id => _ = ApplyEffectAsync(id);
+        Side.RackEffectInvoked += kind => AddRackEffect(kind);
+        Side.RackFavoriteInvoked += favorite => LoadRackFavorite(favorite);
         WaveEditor.Attach(ViewModel);
-        WaveEditor.EffectsRequested += () => _ = ShowEffectsAsync();
+        WaveEditor.EffectsRequested += () => OpenSelectionRack();
         ViewModel.ViewModeChanged += ShowCurrentView;
         ViewModel.TrackDeleteRequested += track => _ = ConfirmAndDeleteAsync(track);
-        ViewModel.TrackFxRequested += track => _ = ShowTrackEffectsAsync(track);
+        ViewModel.TrackFxRequested += track => OpenTrackRack(track);
     }
 
     public Controls.SidePanel SidePanel => Side;
@@ -129,26 +131,6 @@ public sealed partial class MainWindow
 
     // ---------- efectos ----------
 
-    /// <summary>Botón FX de una pista: la vista numérica sobre todos sus clips de audio.</summary>
-    private async Task ShowTrackEffectsAsync(TrackViewModel track)
-    {
-        var clips = track.Clips.Where(c => !c.IsMidi).ToList();
-        if (clips.Count == 0)
-        {
-            ViewModel.StatusMessage(track.IsMidi ? "Los efectos de clip son para pistas de audio." : "La pista no tiene clips de audio todavía.");
-            return;
-        }
-        if (track.Locked)
-        {
-            ViewModel.StatusMessage("La pista está bloqueada: quita el candado para cambiarla.");
-            return;
-        }
-        ViewModel.ClearClipSelection();
-        ViewModel.SelectClip(track, clips[0]);
-        foreach (var clip in clips.Skip(1)) ViewModel.ToggleClipSelection(track, clip);
-        await ShowEffectsAsync(allSelected: true);
-    }
-
     /// <summary>Un efecto del árbol, sobre <paramref name="target"/> o sobre la selección actual.</summary>
     private async Task ApplyEffectAsync(string id, ClipView? target = null)
     {
@@ -174,20 +156,19 @@ public sealed partial class MainWindow
 
     // ---------- archivos y guardado ----------
 
-    private static readonly string[] MediaExtensions =
-        [.. Audio.Files.AudioFiles.Extensions, .. Audio.Midi.MidiFiles.Extensions, ".mp4", ".mkv", ".mov"];
-
     private async void AddMediaFiles()
     {
         if (!ViewModel.CanEdit) return;
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.MusicLibrary };
-        foreach (string extension in MediaExtensions) picker.FileTypeFilter.Add(extension);
+        picker.FileTypeFilter.Add("*");
         InitializeWithWindow.Initialize(picker, Handle);
         foreach (var file in await picker.PickMultipleFilesAsync()) await ViewModel.AddMediaAsync(file.Path);
     }
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private async void Save_Click(object sender, RoutedEventArgs e)
     {
+        if (ViewModel.IsBusy) return;
+        if (!ViewModel.IsRecording) await ViewModel.CaptureCurrentVstStatesAsync();
         ViewModel.SaveNow();
         ViewModel.StatusMessage("Proyecto guardado");
     }

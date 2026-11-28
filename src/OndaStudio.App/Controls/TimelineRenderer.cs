@@ -69,6 +69,7 @@ internal sealed partial class TimelineRenderer
     private long _lastPressTime;
     private Point _lastPressPoint;
     public event Action? EffectsRequested;
+    public event Action? RackSelectionRequested;
     public event Action? PianoRollRequested;
 
     // Manipulación directa sobre el clip: tiradores de fundido y línea de ganancia.
@@ -125,7 +126,7 @@ internal sealed partial class TimelineRenderer
     private double MaxFramesPerDip => Rate * 2.0;
 
     /// <summary>Largo total desplazable: hasta el final del material más 30 s (mínimo 2 minutos).</summary>
-    private double TimelineLength => Math.Max(Rate * 120.0, Math.Max(_vm.ProjectEnd, _vm.CursorFrame) + Rate * 30.0);
+    private double TimelineLength => Math.Max(Rate * 120.0, Math.Max(_vm.TimelineEnd, _vm.CursorFrame) + Rate * 30.0);
 
     private float X(double frame) => (float)((frame - _viewStart) / _framesPerDip);
 
@@ -134,6 +135,7 @@ internal sealed partial class TimelineRenderer
         _ruler.Invalidate();
         _lanes.Invalidate();
         _overlay.Invalidate();
+        _videoLane?.Invalidate();
     }
 
     /// <summary>Llamado en cada fotograma mientras algo se mueve.</summary>
@@ -150,6 +152,7 @@ internal sealed partial class TimelineRenderer
             }
         }
         _overlay.Invalidate();
+        _videoLane?.Invalidate();
         if (redrawLanes) _lanes.Invalidate();
     }
 
@@ -189,7 +192,7 @@ internal sealed partial class TimelineRenderer
     /// <summary>Muestra todo el material con un margen (o 30 s si el proyecto está vacío).</summary>
     public void Fit()
     {
-        long end = _vm.ProjectEnd;
+        long end = _vm.TimelineEnd;
         double length = end == 0 ? Rate * 30.0 : Math.Max(end * 1.15, Rate * 8.0);
         _framesPerDip = Math.Clamp(length / Width, MinFramesPerDip, MaxFramesPerDip);
         _viewStart = 0;
@@ -775,6 +778,7 @@ internal sealed partial class TimelineRenderer
         if (clip is not { IsMidi: true })
         {
             Item("Efectos y fundidos…", () => EffectsRequested?.Invoke(), clip is not null);
+            Item("Rack de la selección…", () => RackSelectionRequested?.Invoke(), clip is { IsMidi: false });
             var presets = new MenuFlyoutSubItem { Text = count > 1 ? $"Aplicar preset a {count} clips" : "Aplicar preset de edición", IsEnabled = clip is not null };
             foreach (var preset in _vm.Presets)
             {

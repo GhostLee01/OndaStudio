@@ -117,7 +117,7 @@ public sealed partial class MainViewModel
             if (value && !HasSelection)
             {
                 if (SelectedClip is { } clip) SetSelection(clip.Data.Start, clip.Data.End);
-                else if (ProjectEnd > 0) SetSelection(0, ProjectEnd);
+                else if (TimelineEnd > 0) SetSelection(0, TimelineEnd);
                 else { ShowMessage("Selecciona un intervalo", "Arrastra sobre la regla con Mayús para elegir qué repetir.", InfoBarSeverity.Informational); OnPropertyChanged(); return; }
             }
             if (!SetProperty(ref _loopEnabled, value)) return;
@@ -186,6 +186,7 @@ public sealed partial class MainViewModel
         }
         finally { _suppress = false; }
         NotifyPianoRoll();
+        NotifyReferenceVideo();
         SyncEngineTracks();
         ApplyTempo();
         if (SelectedTrack is { } selected) OnArmChanged(selected);
@@ -389,10 +390,10 @@ public sealed partial class MainViewModel
         finally { IsBusy = false; _operation.Dispose(); _operation = null; }
     }
 
-    public async Task ImportAudioAsync(string source, TrackViewModel? targetTrack = null, long? at = null)
+    public async Task ImportAudioAsync(string source, TrackViewModel? targetTrack = null, long? at = null, bool keepVideoReferences = false)
     {
         if (!CanEdit || ProjectPath is null) return;
-        if (targetTrack is { IsAudio: true, Locked: true })
+        if (!keepVideoReferences && targetTrack is { IsAudio: true, Locked: true })
         {
             StatusText = LockedMessage;
             return;
@@ -401,7 +402,6 @@ public sealed partial class MainViewModel
         string before = EditHistory.Snapshot(Project);
         var clipLocations = Crossfades.Capture(Project);
         string folder = ProjectStore.AudioFolder(ProjectPath);
-        Directory.CreateDirectory(folder);
         string name = Path.GetFileNameWithoutExtension(source);
         string target = Path.Combine(folder, name + "-" + Guid.NewGuid().ToString("N")[..8] + ".wav");
         IsBusy = true;
@@ -409,7 +409,20 @@ public sealed partial class MainViewModel
         StatusText = "Importando «" + name + "»…";
         try
         {
-            var info = await Files.ImportAsync(source, target, Project.SampleRate, targetTrack is { IsAudio: true } ? targetTrack.Channels : null, _operation.Token);
+            var inspection = keepVideoReferences ? await Files.InspectAsync(source, _operation.Token) : null;
+            if (inspection?.HasVideo == true)
+            {
+                await PlaceReferenceVideoAsync(source, at ?? CursorFrame, before, _operation.Token, inspection);
+                return;
+            }
+            if (targetTrack is { IsAudio: true, Locked: true })
+            {
+                StatusText = LockedMessage;
+                return;
+            }
+            Directory.CreateDirectory(folder);
+            var info = await Files.ImportAsync(source, target, Project.SampleRate,
+                targetTrack is { IsAudio: true } ? targetTrack.Channels : null, _operation.Token, inspection);
             var clip = new ClipData { Name = name, File = ProjectStore.MakeRelative(ProjectPath, target), Start = at ?? CursorFrame, Length = info.Frames };
             var track = targetTrack is { IsAudio: true } ? targetTrack.Data : null;
             if (track is null)
@@ -435,16 +448,17 @@ public sealed partial class MainViewModel
     public async Task ExportAsync(string path, bool selectionOnly, ExportOptions options)
     {
         if (!CanExport || ProjectPath is null) return;
-        long from = selectionOnly ? SelectionStart : 0, to = selectionOnly ? SelectionEnd : ProjectEnd;
+        long from = selectionOnly ? SelectionStart : 0, to = selectionOnly ? SelectionEnd : RackPlaybackEnd;
         if (to <= from) { StatusText = "Selecciona un intervalo antes de exportar."; return; }
         StopPlayback();
-        var project = EditHistory.Restore(EditHistory.Snapshot(Project));
         IsBusy = true;
         _operation = new();
         StatusText = "Preparando la mezcla…";
         var progress = new Progress<double>(p => StatusText = p >= 1 ? "Codificando el archivo…" : $"Mezclando… {p:P0}");
         try
         {
+            await CaptureCurrentVstStatesAsync(_operation.Token, forExport: true);
+            var project = EditHistory.Restore(EditHistory.Snapshot(Project));
             var result = await Files.ExportAsync(project, ProjectPath, path, from, to, options, progress, _operation.Token, Engine.Synths);
             StatusText = "Exportado: " + Path.GetFileName(path);
             ShowMessage("Exportación terminada", path + (result.AttenuationDb < 0 ? $"\nNivel reducido {result.AttenuationDb:0.0} dB para dejar margen y evitar saturación." : ""), InfoBarSeverity.Success);

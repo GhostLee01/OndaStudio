@@ -21,6 +21,8 @@ public sealed class TrackMix
     public volatile float LowDb;
     public volatile float MidDb;
     public volatile float HighDb;
+    public volatile RackProcessor? Rack;
+    public volatile RackAudition? Audition;
 
     /// <summary>Se escucha la entrada a través de la pista (con su EQ, volumen y paneo).</summary>
     public volatile bool Monitor;
@@ -31,6 +33,8 @@ public sealed class TrackMix
     /// <summary>Nivel después del fader y el paneo (L/R).</summary>
     public PeakMeter Meter { get; } = new(2);
 }
+
+public sealed record RackAudition(long From, long To, RackProcessor Processor);
 
 /// <summary>Un envío a un bus, compartido sin bloqueos entre la interfaz y el hilo de audio.</summary>
 public sealed class SendMix

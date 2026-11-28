@@ -55,6 +55,8 @@ public sealed class AudioEngine : IDisposable, IMixSource
     private readonly float[] _synthLeft = new float[MixGraph.MaxChunk];
     private readonly float[] _synthRight = new float[MixGraph.MaxChunk];
     private bool _wasPlaying;
+    private LoudnessMeter _loudness = new(48000, 2);
+    private int _meterTransport, _meterLastTransport;
     private long _lastMidiActivity;
     private readonly record struct LiveMidi(string? TrackId, int Status, int Data1, int Data2);
     private sealed record LoopRange(long Start, long End);
@@ -122,6 +124,8 @@ public sealed class AudioEngine : IDisposable, IMixSource
     }
 
     public PeakMeter MasterMeter { get; } = new(2);
+    public LoudnessReading ReadLoudness() => Volatile.Read(ref _loudness).Read();
+    public void ResetLoudness() => Volatile.Write(ref _loudness, new LoudnessMeter(SampleRate, 2));
     public PeakMeter? InputMeter { get; private set; }
     public bool InputEnabled => _inputEnabled;
     public int InputChannels => _input?.Channels ?? 0;
@@ -131,6 +135,16 @@ public sealed class AudioEngine : IDisposable, IMixSource
     public double InputLatencyMs => _input?.LatencyMs ?? 0;
     public bool IsPlaying => _playing;
     public long Position => Interlocked.Read(ref _position);
+    public long AudiblePosition
+    {
+        get
+        {
+            if (!_playing || !_clock.TryMap(Stopwatch.GetTimestamp(), SampleRate, out double frame)) return Position;
+            if (_loop is not { } loop) return (long)frame;
+            if (frame >= loop.End) return loop.Start + (long)((frame - loop.Start) % (loop.End - loop.Start));
+            return Math.Max(loop.Start, (long)frame);
+        }
+    }
     public bool IsRecording => _recording is not null;
     public int Underruns => Volatile.Read(ref _underruns);
     public int Corrections => Volatile.Read(ref _corrections);
@@ -246,6 +260,7 @@ public sealed class AudioEngine : IDisposable, IMixSource
         {
             CloseInternal();
             Settings = settings;
+            ResetLoudness();
             var tempo = Metronome.Tempo;
             Metronome = new Metronome(settings.SampleRate) { Tempo = tempo };
             try
@@ -508,12 +523,16 @@ public sealed class AudioEngine : IDisposable, IMixSource
         {
             foreach (var t in _tracks)
             {
+                if (t.Mix.Rack is { } rack && rack.LastProcessed != 0) t.Mix.Rack = rack.Restart();
+                if (t.Mix.Audition is { } audition && audition.Processor.LastProcessed != 0)
+                    t.Mix.Audition = audition with { Processor = audition.Processor.Restart() };
                 t.Ring.Reset();
                 t.FillPosition = from;
                 Fill(t);
             }
             Interlocked.Exchange(ref _position, from);
             _clock.Invalidate();
+            Interlocked.Increment(ref _meterTransport);
             _playing = true;
         }
     }
@@ -540,6 +559,7 @@ public sealed class AudioEngine : IDisposable, IMixSource
             var graph = _graph;
             var tracks = graph.Tracks;
             int frames = stereo.Length / 2;
+            var loudness = Volatile.Read(ref _loudness);
             DrainLiveMidi(tracks);
             PrepareMonitor(tracks, frames);
             graph.UpdateAudibility();
@@ -548,6 +568,7 @@ public sealed class AudioEngine : IDisposable, IMixSource
                 if (_wasPlaying)
                 {
                     _wasPlaying = false;
+                    loudness.EndSegment();
                     foreach (var t in tracks) t.Midi?.Stop();
                 }
                 // Parado solo suenan las notas tocadas en vivo, sus colas y la entrada monitoreada, por el mismo grafo.
@@ -565,6 +586,12 @@ public sealed class AudioEngine : IDisposable, IMixSource
                 return;
             }
             _wasPlaying = true;
+            int generation = Volatile.Read(ref _meterTransport);
+            if (_meterLastTransport != generation)
+            {
+                _meterLastTransport = generation;
+                loudness.EndSegment();
+            }
             long position = Interlocked.Read(ref _position);
             var rec = _recording;
             var loop = _loop;
@@ -580,6 +607,7 @@ public sealed class AudioEngine : IDisposable, IMixSource
                 _chunkPosition = position;
                 _chunkOffset = filled;
                 graph.Process(segment, count, this, position);
+                loudness.Process(segment);
                 if (_metronomeEnabled) Metronome.Render(segment, position, _metronomeVolume);
                 else if (rec is not null && position < rec.PunchIn)
                     Metronome.Render(segment[..((int)Math.Min(count, rec.PunchIn - position) * 2)], position, _metronomeVolume);

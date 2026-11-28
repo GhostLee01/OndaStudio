@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using OndaStudio.App.ViewModels;
+using OndaStudio.Core.Audio;
 using OndaStudio.Core.Project;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Media.Core;
@@ -14,19 +15,11 @@ namespace OndaStudio.App.Controls;
 public sealed partial class SidePanel : UserControl
 {
     /// <summary>Claves de los datos que se arrastran desde el panel.</summary>
-    public const string MediaKey = "onda-media", EffectKey = "onda-effect", PresetKey = "onda-preset";
-
-    private static readonly (string Category, (string? Id, string Name)[] Items)[] Catalog =
-    [
-        ("Amplitud", [("amplify", "Amplificar…"), ("normalize", "Normalizar a −1 dBFS"), ("invert", "Invertir polaridad"), ("fadein", "Fundido de entrada"), ("fadeout", "Fundido de salida")]),
-        ("Filtros y EQ", [("eq", "EQ de 3 bandas…"), (null, "EQ paramétrico"), (null, "EQ gráfico"), (null, "Filtro FFT")]),
-        ("Dinámica", [("compressor", "Compresor…"), (null, "Puerta de ruido"), (null, "De-Esser")]),
-        ("Restauración", [(null, "Reducción de ruido"), (null, "Eliminador de clics y pops")]),
-        ("Espacio y modulación", [(null, "Reverb"), (null, "Echo / Delay"), (null, "Chorus"), (null, "Flanger")]),
-        ("Tiempo y tono", [(null, "Pitch Shift"), (null, "Time Stretch"), (null, "Ajustar loop al BPM")]),
-    ];
+    public const string MediaKey = "onda-media", EffectKey = "onda-effect", PresetKey = "onda-preset",
+        RackEffectKey = "onda-rack-effect", RackFavoriteKey = "onda-rack-favorite";
 
     private readonly Dictionary<TreeViewNode, string> _effects = [];
+    private readonly Dictionary<TreeViewNode, RackKind> _rackEffects = [];
     private MainViewModel? _vm;
     private List<MediaEntry> _entries = [];
     private string _signature = "";
@@ -43,6 +36,8 @@ public sealed partial class SidePanel : UserControl
 
     /// <summary>El usuario eligió un efecto (se aplica en la ventana).</summary>
     public event Action<string>? EffectInvoked;
+    public event Action<RackKind>? RackEffectInvoked;
+    public event Action<RackFavorite>? RackFavoriteInvoked;
 
     /// <summary>El usuario quiere agregar archivos al proyecto.</summary>
     public event Action? AddRequested;
@@ -167,28 +162,42 @@ public sealed partial class SidePanel : UserControl
 
     private void BuildEffects()
     {
-        foreach (var (category, items) in Catalog)
+        foreach (var category in RackCatalog.All.GroupBy(effect => effect.Category))
         {
-            var node = new TreeViewNode { Content = category, IsExpanded = items.Any(i => i.Id is not null) };
-            foreach (var (id, name) in items)
+            var node = new TreeViewNode { Content = category.Key, IsExpanded = category.Key == "Filtros y EQ" };
+            foreach (var effect in category)
             {
-                var child = new TreeViewNode { Content = id is null ? name + " · fase 4" : name };
-                if (id is not null) _effects[child] = id;
+                var child = new TreeViewNode { Content = effect.Name };
+                _rackEffects[child] = effect.Kind;
                 node.Children.Add(child);
             }
             EffectsTree.RootNodes.Add(node);
         }
+        var clips = new TreeViewNode { Content = "Edición de clip" };
+        foreach (var (id, name) in new (string, string)[] { ("amplify", "Amplificar…"), ("normalize", "Normalizar a −1 dBFS"),
+                     ("invert", "Invertir polaridad"), ("fadein", "Fundido de entrada"), ("fadeout", "Fundido de salida"),
+                     ("eq", "EQ de 3 bandas…"), ("compressor", "Compresor de clip…") })
+        {
+            var child = new TreeViewNode { Content = name };
+            _effects[child] = id;
+            clips.Children.Add(child);
+        }
+        EffectsTree.RootNodes.Add(clips);
     }
 
     private void Effects_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (EffectsTree.SelectedNode is { } node && _effects.TryGetValue(node, out string? id)) EffectInvoked?.Invoke(id);
+        if (EffectsTree.SelectedNode is not { } node) return;
+        if (_effects.TryGetValue(node, out string? id)) EffectInvoked?.Invoke(id);
+        else if (_rackEffects.TryGetValue(node, out var kind)) RackEffectInvoked?.Invoke(kind);
     }
 
     private void Effects_DragStarting(TreeView sender, TreeViewDragItemsStartingEventArgs e)
     {
-        if (e.Items.FirstOrDefault() is not TreeViewNode node || !_effects.TryGetValue(node, out string? id)) { e.Cancel = true; return; }
-        e.Data.Properties[EffectKey] = id;
+        if (e.Items.FirstOrDefault() is not TreeViewNode node) { e.Cancel = true; return; }
+        if (_effects.TryGetValue(node, out string? id)) e.Data.Properties[EffectKey] = id;
+        else if (_rackEffects.TryGetValue(node, out var kind)) e.Data.Properties[RackEffectKey] = (int)kind;
+        else { e.Cancel = true; return; }
         e.Data.RequestedOperation = DataPackageOperation.Copy;
     }
 
@@ -198,6 +207,17 @@ public sealed partial class SidePanel : UserControl
     {
         if (_vm is null) return;
         FavoritesList.Items.Clear();
+        foreach (var favorite in _vm.RackFavorites)
+        {
+            var text = new TextBlock { Text = "★ " + favorite.Name, FontSize = 12, Tag = favorite };
+            ToolTipService.SetToolTip(text, "Cadena de efectos");
+            var menu = new MenuFlyout();
+            var remove = new MenuFlyoutItem { Text = "Quitar de Favoritos" };
+            remove.Click += (_, _) => _vm.RemoveRackFavorite(favorite.Name);
+            menu.Items.Add(remove);
+            text.ContextFlyout = menu;
+            FavoritesList.Items.Add(text);
+        }
         foreach (var preset in _vm.Presets)
         {
             var text = new TextBlock { Text = preset.BuiltIn ? preset.Name : "★ " + preset.Name, FontSize = 12, Tag = preset.Name };
@@ -208,14 +228,17 @@ public sealed partial class SidePanel : UserControl
 
     private void Favorites_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (_vm is null || (FavoritesList.SelectedItem as FrameworkElement)?.Tag is not string name) return;
-        if (_vm.Presets.FirstOrDefault(p => p.Name == name) is { } preset) _vm.ApplyPreset(preset);
+        if (_vm is null || FavoritesList.SelectedItem is not FrameworkElement item) return;
+        if (item.Tag is RackFavorite favorite) RackFavoriteInvoked?.Invoke(favorite);
+        else if (item.Tag is string name && _vm.Presets.FirstOrDefault(p => p.Name == name) is { } preset) _vm.ApplyPreset(preset);
     }
 
     private void Favorites_DragStarting(object sender, DragItemsStartingEventArgs e)
     {
-        if ((e.Items.FirstOrDefault() as FrameworkElement)?.Tag is not string name) { e.Cancel = true; return; }
-        e.Data.Properties[PresetKey] = name;
+        object? tag = (e.Items.FirstOrDefault() as FrameworkElement)?.Tag;
+        if (tag is RackFavorite favorite) e.Data.Properties[RackFavoriteKey] = favorite.Name;
+        else if (tag is string name) e.Data.Properties[PresetKey] = name;
+        else { e.Cancel = true; return; }
         e.Data.RequestedOperation = DataPackageOperation.Copy;
     }
 }
