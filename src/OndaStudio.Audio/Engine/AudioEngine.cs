@@ -18,9 +18,10 @@ namespace OndaStudio.Audio.Engine;
 /// <item>Cada bloque grabado trae el instante en que se captó; con esa correspondencia se calcula qué estaba
 /// escuchando el músico y la toma se coloca exactamente ahí (compensación automática de latencia).</item>
 /// <item>El hilo de audio nunca espera: ni al disco, ni a la interfaz, ni a los bloqueos.</item>
+/// <item>La mezcla la hace <see cref="MixGraph"/> (pistas → buses → Master), el mismo que usa la exportación.</item>
 /// </list>
 /// </summary>
-public sealed class AudioEngine : IDisposable
+public sealed class AudioEngine : IDisposable, IMixSource
 {
     private const int RingSeconds = 2;
     private const int FillChunk = 4096;
@@ -35,12 +36,12 @@ public sealed class AudioEngine : IDisposable
     private volatile bool _inputEnabled;
     private TrackSetup[] _setups = [];
     private volatile TrackPlayback[] _tracks = [];
+    private volatile MixGraph _graph = new([]);
     private volatile bool _playing;
     private int _inRender;
     private long _position;
     private Thread? _streamer;
     private volatile bool _streamerRunning;
-    private float[] _trackBuffer = new float[16384];
     private readonly float[] _fillBuffer = new float[FillChunk * 2];
     private volatile Recording? _recording;
     private volatile bool _metronomeEnabled = true;
@@ -51,8 +52,8 @@ public sealed class AudioEngine : IDisposable
     private readonly ConcurrentQueue<LiveMidi> _live = new();
     private SynthFactory _synthFactory = SynthFactory.BuiltIn;
     private volatile string? _monitorTrackId;
-    private float[] _synthLeft = new float[16384];
-    private float[] _synthRight = new float[16384];
+    private readonly float[] _synthLeft = new float[MixGraph.MaxChunk];
+    private readonly float[] _synthRight = new float[MixGraph.MaxChunk];
     private bool _wasPlaying;
     private long _lastMidiActivity;
     private readonly record struct LiveMidi(string? TrackId, int Status, int Data1, int Data2);
@@ -63,6 +64,12 @@ public sealed class AudioEngine : IDisposable
     private float[] _monitorBlock = new float[16384];
     private bool _monitorLive;
     private int _monitorChannels;
+
+    // Tramo que está mezclando el grafo (solo los usa el hilo de audio, en IMixSource.Fill).
+    private bool _chunkPlaying;
+    private long _chunkPosition;
+    private int _chunkOffset;
+    private Recording? _chunkRecording;
     public bool LoopEnabled => _loop is not null;
 
     public void SetLoop(long start, long end, bool enabled)
@@ -228,7 +235,12 @@ public sealed class AudioEngine : IDisposable
 
     // ---------- dispositivos ----------
 
-    public void Open(EngineSettings settings, bool withInput)
+    public void Open(EngineSettings settings, bool withInput) => OpenInternal(settings, withInput, null);
+
+    /// <summary>Abre el motor con una salida dada (pruebas: la salida se «tira» a mano, sin hilo propio).</summary>
+    internal void OpenWith(IAudioOutput output, EngineSettings settings) => OpenInternal(settings, false, output);
+
+    private void OpenInternal(EngineSettings settings, bool withInput, IAudioOutput? custom)
     {
         lock (_gate)
         {
@@ -238,25 +250,32 @@ public sealed class AudioEngine : IDisposable
             Metronome = new Metronome(settings.SampleRate) { Tempo = tempo };
             try
             {
-                switch (settings.Backend)
+                if (custom is not null)
                 {
-                    case AudioBackend.Asio:
+                    _output = custom;
+                }
+                else
+                {
+                    switch (settings.Backend)
                     {
-                        var duplex = new AsioDuplexDevice(settings);
-                        _output = duplex;
-                        AttachInput(duplex, isDevice: true);
-                        break;
+                        case AudioBackend.Asio:
+                        {
+                            var duplex = new AsioDuplexDevice(settings);
+                            _output = duplex;
+                            AttachInput(duplex, isDevice: true);
+                            break;
+                        }
+                        case AudioBackend.Simulated:
+                        {
+                            var simulated = new SimulatedAudioDevice(settings);
+                            _output = simulated;
+                            AttachInput(simulated, isDevice: true);
+                            break;
+                        }
+                        default:
+                            _output = WasapiOutput.Open(settings);
+                            break;
                     }
-                    case AudioBackend.Simulated:
-                    {
-                        var simulated = new SimulatedAudioDevice(settings);
-                        _output = simulated;
-                        AttachInput(simulated, isDevice: true);
-                        break;
-                    }
-                    default:
-                        _output = WasapiOutput.Open(settings);
-                        break;
                 }
                 _output.Stopped += OnDeviceStopped;
                 RebuildTracks();
@@ -358,6 +377,7 @@ public sealed class AudioEngine : IDisposable
         lock (_streamLock)
         {
             foreach (var t in _tracks) t.Dispose();
+            _graph = new MixGraph([]);
             _tracks = [];
         }
         _synths.Clear(); // la frecuencia puede cambiar al reabrir
@@ -391,6 +411,55 @@ public sealed class AudioEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Cambia solo el ruteo (salidas, envíos, buses o grupos agregados o quitados) sin detener el transporte:
+    /// las pistas con audio o MIDI siguen leyendo donde iban y solo se arma un grafo nuevo.
+    /// Quien llama garantiza que lo demás (clips, instrumentos) no cambió. Devuelve false si cambió la lista de
+    /// pistas con audio o MIDI (o su tipo o canales): entonces hay que usar <see cref="SetTracks"/>.
+    /// </summary>
+    public bool TryUpdateRouting(IReadOnlyList<TrackSetup> setups)
+    {
+        lock (_gate)
+        {
+            if (_output is null || _recording is not null) return false;
+            var current = _tracks;
+            var byId = new Dictionary<string, TrackPlayback>();
+            foreach (var t in current) byId.TryAdd(t.Setup.Id, t);
+            if (setups.Count(s => !s.IsBus) != current.Count(t => !t.IsBus)) return false;
+            var next = new TrackPlayback[setups.Count];
+            for (int i = 0; i < setups.Count; i++)
+            {
+                var setup = setups[i];
+                if (byId.Remove(setup.Id, out var existing) && existing.IsBus == setup.IsBus
+                    && (existing.Setup.Midi is null) == (setup.Midi is null) && existing.Setup.Channels == setup.Channels)
+                {
+                    next[i] = existing;
+                }
+                else if (setup.IsBus)
+                {
+                    next[i] = new TrackPlayback(setup, 1, SampleRate); // un bus no lee del disco: armarlo aquí es barato
+                }
+                else
+                {
+                    foreach (var created in next.Where(t => t is not null && !current.Contains(t))) created.Dispose();
+                    return false;
+                }
+            }
+
+            lock (_streamLock)
+            {
+                for (int i = 0; i < next.Length; i++) next[i].Setup = setups[i];
+                // El hilo de audio toma el grafo nuevo en su próximo bloque; el anterior no se toca más.
+                _graph = new MixGraph(next, SampleRate);
+                _tracks = next;
+                // Solo pueden sobrar buses (sin archivos abiertos): liberarlos aunque el bloque en curso aún los use es inocuo.
+                foreach (var gone in byId.Values) gone.Dispose();
+            }
+            _setups = setups.ToArray();
+            return true;
+        }
+    }
+
     private void RebuildTracks()
     {
         lock (_streamLock)
@@ -398,12 +467,15 @@ public sealed class AudioEngine : IDisposable
             var old = _tracks;
             // Cada pista MIDI conserva su sintetizador entre reconstrucciones (solo lo usa el hilo de audio).
             foreach (string gone in _synths.Keys.Where(id => !_setups.Any(s => s.Id == id && s.Midi is not null)).ToList()) _synths.Remove(gone);
-            _tracks = _setups.Select(s =>
+            var tracks = _setups.Select(s =>
             {
                 ISynth? synth = null;
-                if (s.Midi is not null && !_synths.TryGetValue(s.Id, out synth)) _synths[s.Id] = synth = _synthFactory.Create(SampleRate);
-                return new TrackPlayback(s, SampleRate * RingSeconds, SampleRate, synth);
+                if (s.Midi is not null && !s.IsBus && !_synths.TryGetValue(s.Id, out synth)) _synths[s.Id] = synth = _synthFactory.Create(SampleRate);
+                return new TrackPlayback(s, s.IsBus ? 1 : SampleRate * RingSeconds, SampleRate, synth);
             }).ToArray();
+            // El grafo (con sus búferes) se arma aquí, fuera del hilo de audio, y se publica junto con las pistas.
+            _graph = new MixGraph(tracks, SampleRate);
+            _tracks = tracks;
             foreach (var t in old) t.Dispose();
         }
     }
@@ -465,19 +537,12 @@ public sealed class AudioEngine : IDisposable
         try
         {
             stereo.Clear();
-            var tracks = _tracks;
+            var graph = _graph;
+            var tracks = graph.Tracks;
             int frames = stereo.Length / 2;
             DrainLiveMidi(tracks);
-            bool anySolo = false;
-            foreach (var t in tracks)
-            {
-                if (t.Mix.Solo)
-                {
-                    anySolo = true;
-                    break;
-                }
-            }
             PrepareMonitor(tracks, frames);
+            graph.UpdateAudibility();
             if (!_playing)
             {
                 if (_wasPlaying)
@@ -485,8 +550,17 @@ public sealed class AudioEngine : IDisposable
                     _wasPlaying = false;
                     foreach (var t in tracks) t.Midi?.Stop();
                 }
-                RenderIdleMidi(tracks, stereo, frames);
-                RenderIdleMonitor(tracks, stereo, frames, anySolo);
+                // Parado solo suenan las notas tocadas en vivo, sus colas y la entrada monitoreada, por el mismo grafo.
+                _chunkPlaying = false;
+                _chunkRecording = null;
+                long stoppedAt = Position;
+                for (int done = 0; done < frames;)
+                {
+                    int count = Math.Min(frames - done, MixGraph.MaxChunk);
+                    _chunkOffset = done;
+                    graph.Process(stereo.Slice(done * 2, count * 2), count, this, stoppedAt, playing: false);
+                    done += count;
+                }
                 MasterMeter.Process(stereo);
                 return;
             }
@@ -494,20 +568,26 @@ public sealed class AudioEngine : IDisposable
             long position = Interlocked.Read(ref _position);
             var rec = _recording;
             var loop = _loop;
-            int done = 0;
+            int filled = 0;
             _clock.Update(position, audibleTicks);
-            while (done < frames)
+            _chunkPlaying = true;
+            _chunkRecording = rec;
+            while (filled < frames)
             {
-                int count = loop is null ? frames - done : (int)Math.Min(frames - done, loop.End - position);
-                var segment = stereo.Slice(done * 2, count * 2);
-                foreach (var t in tracks) MixTrack(t, segment, count, anySolo, position, rec, done);
+                int count = loop is null ? frames - filled : (int)Math.Min(frames - filled, loop.End - position);
+                count = Math.Min(count, MixGraph.MaxChunk);
+                var segment = stereo.Slice(filled * 2, count * 2);
+                _chunkPosition = position;
+                _chunkOffset = filled;
+                graph.Process(segment, count, this, position);
                 if (_metronomeEnabled) Metronome.Render(segment, position, _metronomeVolume);
                 else if (rec is not null && position < rec.PunchIn)
                     Metronome.Render(segment[..((int)Math.Min(count, rec.PunchIn - position) * 2)], position, _metronomeVolume);
-                done += count;
+                filled += count;
                 position += count;
                 if (loop is not null && position >= loop.End) position = loop.Start;
             }
+            _chunkRecording = null;
 
             MasterMeter.Process(stereo);
             Interlocked.Exchange(ref _position, position);
@@ -519,46 +599,53 @@ public sealed class AudioEngine : IDisposable
         _streamerWake.Set();
     }
 
-    private void MixTrack(TrackPlayback track, Span<float> stereo, int frames, bool anySolo, long position, Recording? rec, int blockOffset)
+    /// <summary>
+    /// Señal de una pista para el tramo que mezcla el grafo: disco (o sintetizador) mientras suena el transporte,
+    /// más la entrada si la pista monitorea. Parado, solo lo que se toca o se monitorea.
+    /// </summary>
+    bool IMixSource.Fill(TrackPlayback track, Span<float> buffer, int frames, bool audible)
     {
-        int channels = track.Channels;
-        int n = frames * channels;
-        if (_trackBuffer.Length < n) _trackBuffer = new float[n * 2];
-        var buffer = _trackBuffer.AsSpan(0, n);
-        // Si se graba en esta pista, la toma nueva reemplaza a la anterior: desde el punto de grabación
-        // lo que había ya no suena (antes sí, para entrar a tiempo).
-        long replaceFrom = rec is not null && rec.TrackIds.Contains(track.Setup.Id) ? rec.PunchIn : long.MaxValue;
         if (track.Midi is { } midi)
         {
-            RenderSynth(midi, buffer, frames, position, replaceFrom);
+            if (_chunkPlaying)
+            {
+                long replace = _chunkRecording is { } r && r.TrackIds.Contains(track.Setup.Id) ? r.PunchIn : long.MaxValue;
+                RenderSynth(midi, buffer, frames, _chunkPosition, replace);
+                return true;
+            }
+            if (midi.Synth.ActiveVoices == 0) return false;
+            RenderSynth(midi, buffer, frames, -1);
+            return true;
         }
-        else
+
+        int channels = track.Channels;
+        bool monitor = _monitorLive && track.Mix.Monitor;
+        if (_chunkPlaying)
         {
             int got = track.Ring.Read(buffer);
-            if (got < n)
+            if (got < buffer.Length)
             {
                 buffer[got..].Clear();
                 Interlocked.Increment(ref _underruns);
             }
-            if (replaceFrom < position + frames)
-                buffer[((int)Math.Clamp(replaceFrom - position, 0, frames) * channels)..].Clear();
-            if (_monitorLive && track.Mix.Monitor)
-                InputMonitor.AddInput(_monitorBlock, _monitorChannels, blockOffset, buffer, channels, frames, track.Mix.Input);
+            // Si se graba en esta pista, la toma nueva reemplaza a la anterior: desde el punto de grabación
+            // lo que había ya no suena (antes sí, para entrar a tiempo).
+            if (_chunkRecording is { } rec && rec.TrackIds.Contains(track.Setup.Id) && rec.PunchIn < _chunkPosition + frames)
+                buffer[((int)Math.Clamp(rec.PunchIn - _chunkPosition, 0, frames) * channels)..].Clear();
         }
-
-        var mix = track.Mix;
-        if (mix.Mute || (anySolo && !mix.Solo)) return;
-        MixInto(track, stereo, buffer, frames);
+        else
+        {
+            if (!monitor) return false;
+            buffer.Clear();
+        }
+        if (monitor) InputMonitor.AddInput(_monitorBlock, _monitorChannels, _chunkOffset, buffer, channels, frames, track.Mix.Input,
+            duplicateMono: channels == 2 && track.Setup.Channels == 1);
+        return true;
     }
 
     /// <summary>Sintetiza un bloque (estéreo intercalado). Con <paramref name="position"/> negativa solo suena lo tocado en vivo.</summary>
     private void RenderSynth(MidiPlayback midi, Span<float> interleaved, int frames, long position, long replaceFrom = long.MaxValue)
     {
-        if (_synthLeft.Length < frames)
-        {
-            _synthLeft = new float[frames * 2];
-            _synthRight = new float[frames * 2];
-        }
         var left = _synthLeft.AsSpan(0, frames);
         var right = _synthRight.AsSpan(0, frames);
         if (position < 0) midi.RenderIdle(left, right);
@@ -589,20 +676,6 @@ public sealed class AudioEngine : IDisposable
         }
     }
 
-    /// <summary>Con el transporte parado solo suenan las notas tocadas en vivo (y sus colas).</summary>
-    private void RenderIdleMidi(TrackPlayback[] tracks, Span<float> stereo, int frames)
-    {
-        foreach (var t in tracks)
-        {
-            if (t.Midi is not { } midi || midi.Synth.ActiveVoices == 0) continue;
-            int n = frames * 2;
-            if (_trackBuffer.Length < n) _trackBuffer = new float[n * 2];
-            var buffer = _trackBuffer.AsSpan(0, n);
-            RenderSynth(midi, buffer, frames, -1);
-            if (!t.Mix.Mute) MixInto(t, stereo, buffer, frames);
-        }
-    }
-
     /// <summary>
     /// Lee de una vez el bloque de entrada que se escuchará en este ciclo (si alguna pista de audio monitorea).
     /// Cada pista toma después sus canales.
@@ -626,61 +699,6 @@ public sealed class AudioEngine : IDisposable
         if (_monitorBlock.Length < n) _monitorBlock = new float[n * 2];
         _monitorChannels = monitor.Channels;
         _monitorLive = monitor.Read(_monitorBlock.AsSpan(0, n));
-    }
-
-    /// <summary>Con el transporte parado se oye igual la entrada de las pistas que monitorean.</summary>
-    private void RenderIdleMonitor(TrackPlayback[] tracks, Span<float> stereo, int frames, bool anySolo)
-    {
-        if (!_monitorLive) return;
-        foreach (var t in tracks)
-        {
-            var mix = t.Mix;
-            if (t.IsMidi || !mix.Monitor) continue;
-            int channels = t.Channels;
-            int n = frames * channels;
-            if (_trackBuffer.Length < n) _trackBuffer = new float[n * 2];
-            var buffer = _trackBuffer.AsSpan(0, n);
-            buffer.Clear();
-            InputMonitor.AddInput(_monitorBlock, _monitorChannels, 0, buffer, channels, frames, mix.Input);
-            if (mix.Mute || (anySolo && !mix.Solo)) continue;
-            MixInto(t, stereo, buffer, frames);
-        }
-    }
-
-    private static void MixInto(TrackPlayback track, Span<float> stereo, Span<float> buffer, int frames)
-    {
-        int channels = track.Channels;
-        var mix = track.Mix;
-        track.Eq.Process(buffer[..(frames * channels)], mix.LowDb, mix.MidDb, mix.HighDb);
-        PanLaw.Gains(mix.Pan, channels, out float left, out float right);
-        float gain = mix.Gain;
-        left *= gain;
-        right *= gain;
-        float peakL = 0, peakR = 0;
-        if (channels == 1)
-        {
-            for (int f = 0; f < frames; f++)
-            {
-                float l = buffer[f] * left, r = buffer[f] * right;
-                stereo[2 * f] += l;
-                stereo[2 * f + 1] += r;
-                peakL = Math.Max(peakL, Math.Abs(l));
-                peakR = Math.Max(peakR, Math.Abs(r));
-            }
-        }
-        else
-        {
-            for (int f = 0; f < frames; f++)
-            {
-                float l = buffer[2 * f] * left, r = buffer[2 * f + 1] * right;
-                stereo[2 * f] += l;
-                stereo[2 * f + 1] += r;
-                peakL = Math.Max(peakL, Math.Abs(l));
-                peakR = Math.Max(peakR, Math.Abs(r));
-            }
-        }
-        mix.Meter.Offer(0, peakL);
-        mix.Meter.Offer(1, peakR);
     }
 
     // ---------- lectura anticipada desde disco ----------
@@ -716,7 +734,7 @@ public sealed class AudioEngine : IDisposable
 
     private void Fill(TrackPlayback track)
     {
-        if (track.IsMidi) return; // las pistas MIDI se sintetizan en el hilo de audio
+        if (track.IsMidi || track.IsBus) return; // las pistas MIDI se sintetizan en el hilo de audio; los buses no leen del disco
         int channels = track.Channels;
         int samples = FillChunk * channels;
         try

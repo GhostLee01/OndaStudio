@@ -12,8 +12,8 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 | Fase | Contenido | Estado |
 |---|---|---|
 | 1 | UI Cool Edit, pistas compactas, panel lateral, F12, fundidos y ganancia sobre el clip, `.onda` | Hecha; falta probarla a mano y confirmar |
-| 2 | Monitoreo, buses, automatización, crossfades | En curso: bloque 1 de 5 hecho, falta probarlo a mano |
-| 3 | Editor a nivel de muestra, espectrograma, FFT | Pendiente |
+| 2 | Monitoreo, buses, automatización, crossfades | En curso: bloques 1 a 4 de 5 implementados, pendiente el cierre |
+| 3 | Editor a nivel de muestra, espectrograma, FFT | Implementada y verificada con audio simulado |
 | 4 | Rack en tiempo real, modo dual, suite DSP | Pendiente |
 | 5 | Video, lotes, LUFS / True Peak | Pendiente |
 | 6 | Host VST3 x64 | Pendiente |
@@ -22,10 +22,11 @@ Flujo rápido y visual tipo Cool Edit Pro / Audition, con interfaz oscura WinUI 
 - Interfaz: `src/OndaStudio.App/` — `MainWindow.xaml(.cs)`, `MainWindow.V2.cs` (vistas, zoom, guardado),
   `MainWindow.Editing.cs` (diálogo numérico), `ViewModels/MainViewModel*.cs` (lo nuevo en `.V2.cs`),
   `Controls/` — `TimelineRenderer`, `WaveEditorView`, `TrackHeader`, `SidePanel`, `ClipShapes`, `ValueEditor`.
-- Modelo: `src/OndaStudio.Core/Project/ProjectModel.cs` (`FormatVersion` 4, extensión `.onda`).
+- Modelo: `src/OndaStudio.Core/Project/ProjectModel.cs` (`FormatVersion` 5, extensión `.onda`), `Project/Routing.cs` (ruteo sin ciclos), `Project/AutomationData.cs` (nodos y curvas) y `Project/Crossfades.cs` (fundidos cruzados).
 - Edición y DSP: `Core/Editing/EditHistory.cs` (`ClipEdits`: envolvente y curvas), `Core/Editing/EffectPresets.cs`,
   `Core/Audio/ClipDsp.cs` (clip, en el lector de disco), `Core/Audio/ThreeBandEq.cs` (EQ de pista), `Core/Mixing/Mixing.cs`.
-- Motor: `src/OndaStudio.Audio/Engine/AudioEngine.cs`, `EngineParts.cs` (`TrackReader`).
+- Motor: `src/OndaStudio.Audio/Engine/AudioEngine.cs`, `EngineParts.cs` (`TrackReader`), `MixGraph.cs` (mezcla por grafo,
+  la misma en reproducción y exportación).
 - Verificación: `dotnet test tests/OndaStudio.Tests` y `OndaStudio.exe --selftest <carpeta>` (`Services/SelfTest.cs`).
 
 ## Verificación al cerrar cada fase
@@ -112,16 +113,16 @@ Un bloque por sesión. Los cambios de modelo de los bloques 2–4 usan `FormatVe
 | Bloque | Contenido | Estado |
 |---|---|---|
 | 1 | Monitoreo de entrada, búfer mínimo estable, latencia en la barra de estado | Hecho; falta probarlo a mano |
-| 2 | Pistas Bus/Aux y Grupos, ruteo `Out`, envíos, sin ciclos, exportación igual | Pendiente |
-| 3 | Envolventes con nodos (Volumen, Paneo, Wet/Dry) por pista y clip | Pendiente |
-| 4 | Crossfades automáticos y editables al superponer clips | Pendiente |
+| 2 | Pistas Bus/Aux y Grupos, ruteo `Out`, envíos, sin ciclos, exportación igual | Hecho; falta probarlo a mano |
+| 3 | Envolventes con nodos (Volumen, Paneo, Wet/Dry) por pista y clip de audio | Hecho; falta probarlo a mano |
+| 4 | Crossfades automáticos y editables al superponer clips | Implementado, con verificación manual parcial |
 | 5 | Cierre de fase: verificación completa, README y este archivo | Pendiente |
 
 - [x] Monitoreo de entrada en vivo (WASAPI exclusivo / ASIO), búfer mínimo estable, latencia en ms en la barra de estado.
 - [x] Efectos de pista activos en la señal monitoreada.
-- [ ] Pistas Bus/Aux y Grupos: ruteo `Out`, envíos desde la pestaña `Bus`, sin ciclos; exportación igual.
-- [ ] Envolventes con nodos para Volumen, Paneo y Wet/Dry, por pista y clip.
-- [ ] Crossfades automáticos y editables al superponer clips (revisar `ClearRange`: hoy la toma nueva reemplaza).
+- [x] Pistas Bus/Aux y Grupos: ruteo `Out`, envíos desde la pestaña `Bus`, sin ciclos; exportación igual.
+- [x] Envolventes con nodos para Volumen, Paneo y Wet/Dry, por pista y clip de audio.
+- [x] Crossfades automáticos y editables al superponer clips de audio durante la edición.
 
 ### 2.1 Monitoreo (hecho)
 
@@ -152,11 +153,141 @@ botón de audífonos en `TrackHeader`, latencia en la barra de estado. Pruebas: 
 - Corregido de la Fase 1: el botón Audio de la barra mostraba por error el panel de «Selección»; ahora tiene sistema de audio,
   dispositivos, búfer, panel ASIO, latencia, grabación (calidad, frecuencia, límite, ajuste fino) y MIDI.
 
+### 2.2 Buses y grupos (hecho)
+
+**Resultado:** compila sin advertencias; 106 pruebas (+13) y 94 comprobaciones de la autoprueba (+12) en verde
+(tres autopruebas seguidas sin fallos después de la revisión).
+
+**Código:**
+- Modelo (`FormatVersion` 5, campos opcionales): `TrackData.Kind` (`Normal`, `Bus`, `Group`), `Output` (id del bus o grupo;
+  null = Master) y `Sends` (`SendData`: `Target`, `LevelDb`, `PreFader`). `Kind` y `Output` no se escriben si valen lo de
+  siempre. `Core/Project/Routing.cs`: `CanSetOutput`, `CanSend`, `WouldCycle`, listas de destinos válidos, `Disconnect` y
+  `Sanitize` (al abrir descarta destinos que no existen, que no son buses, envíos repetidos y lo que cierre un ciclo).
+- Motor: `Audio/Engine/MixGraph.cs`. Orden topológico, búferes de cada bus reservados al construirlo (en `RebuildTracks`,
+  fuera del hilo de audio) y tramos de hasta 4096 frames. Por pista: señal → EQ → paneo (punto pre-fader) → volumen
+  (post-fader) → salida; los envíos toman el punto que toque. El monitoreo del Bloque 1 entra por el mismo grafo
+  (`IMixSource.Fill` en `AudioEngine`), parado o reproduciendo. El grafo vuelve a comprobar los ciclos: un dato raro no
+  cuelga el hilo de audio.
+- Exportación: `AudioFiles.RenderMix` usa el mismo `MixGraph` con lectura directa del disco (`OfflineSource`).
+- Interfaz: `Controls/TrackHeader` («Out» con combo; pestaña Bus con bus, On, Pre, nivel y «+ Bus»; los buses ocultan
+  R, monitoreo y FX y muestran qué les llega), `ViewModels/TrackViewModel` (estado de ruteo y niveles en vivo),
+  `ViewModels/MainViewModel.Routing.cs` (`AddBus`, `SetOutput`, `SetSend`, `SetSendPreFader`), menú Pistas y «+ Pista».
+- Pruebas: `tests/.../V2Phase2BusTests.cs`, `Services/SelfTest.V2Buses.cs` (capturas 18–20).
+
+**Pendiente de comprobar a mano:**
+- [ ] Crear bus y grupo desde el menú Pistas y desde «+ Pista»; el grupo nuevo se lleva la pista seleccionada.
+- [ ] Cambiar «Out» con el combo y comprobar que no ofrece destinos que cierren un ciclo.
+- [ ] Envíos: On, Pre, nivel con el deslizador y con doble clic; oír que post sigue al volumen y pre no.
+- [ ] Solo y mute de pistas dentro de un grupo y de un bus; solo del grupo; F12 con «solo» del editor.
+- [ ] Cambiar «Out», envíos, Pre y crear o borrar buses mientras suena: el transporte sigue sin corte.
+- [ ] Mover volumen, paneo y nivel de envío, y pulsar M o S mientras suena: sin chasquidos.
+- [ ] Eliminar un bus con pistas que salen o envían a él y deshacer con Ctrl+Z.
+- [ ] Exportar un proyecto con buses y compararlo a oído con la reproducción.
+- [ ] Abrir un proyecto v4 real, guardarlo y volver a abrirlo.
+- [ ] Pestaña Bus a 150 % y en ventana angosta.
+
+**Decisiones y límites:**
+- Bus y grupo son el mismo nodo en el motor (estéreo, sin clips, con EQ, volumen, paneo, M y S). Diferencia de uso:
+  los envíos solo van a buses auxiliares; el «Out» puede ir a un bus o a un grupo. Un bus puede salir a otro bus.
+- Pre-fader = después del EQ y el paneo, antes del volumen. Un envío nuevo empieza post-fader a 0 dB.
+- Una pista silenciada (o apagada por el solo de otra) no suena ni envía, tampoco pre-fader.
+- Solo: una pista en solo hace sonar los buses y grupos a los que llega (por «Out» o envío). Un bus o grupo en solo hace
+  sonar las pistas que le llegan por «Out» (no las que solo le envían).
+- Las notas MIDI tocadas en vivo con el transporte parado ahora respetan el solo, como al reproducir (antes solo el mute).
+- «Out», activar o quitar un envío y pre/post van al historial (Ctrl+Z). El nivel de envío es en vivo, como el volumen,
+  y deshacer lo conserva.
+- Cambiar el ruteo (salida, envíos, pre/post, crear o borrar un bus o grupo) no detiene el transporte: el motor arma un
+  grafo nuevo y las pistas siguen leyendo donde iban (`AudioEngine.TryUpdateRouting`). Deshacer y las demás ediciones
+  siguen reconstruyendo el motor. Quitar un bus que sonaba lo corta de golpe.
+- Eliminar un bus: lo que salía a él vuelve a Master y sus envíos se quitan, en el mismo paso de deshacer.
+- Buses y grupos no graban, no monitorean ni llevan clips: no aceptan clips movidos ni pegados, y soltar un archivo sobre
+  ellos crea una pista nueva.
+- Las pistas se procesan en el orden del grafo, no en el de pantalla. Sin plugins todavía no hay latencia que compensar
+  entre caminos (hasta la Fase 4/6).
+
+**Ajustes tras la revisión (antes del Bloque 3):**
+- Rampas en `MixGraph`: volumen, paneo, mute/solo y nivel de envío siguen al valor pedido con una constante de 5 ms
+  (99 % en ~23 ms), por muestra y sin reservar memoria. El estado vive en `TrackPlayback.Smooth` y `SendMix.Smoothed`,
+  así sobrevive al cambio de grafo. La primera vez (y al exportar) se toma el valor tal cual: la exportación sigue igual
+  a la reproducción. Un envío nuevo en una pista que ya sonaba entra desde cero. Base para la automatización.
+- Ruteo en caliente: `SyncEngineTracks(routingOnly: true)` en `CommitRouting`, `AddBus` y al borrar un bus.
+- Autoprueba: la medición de picos de `SelfTest.V2Buses` competía con la interfaz, que vacía los medidores en cada
+  fotograma, y a veces leía 0 (fallaba también sin estos cambios). Ahora lee seguido y se queda con el máximo.
+- Pendiente de decidir: si «Grupo» debe ser un submix (como ahora) o pistas vinculadas (fader, M, S, selección);
+  si una pista silenciada debe seguir mandando sus envíos pre-fader, y si el punto pre-fader va antes del paneo.
+
+### 2.3 Automatización (hecho)
+
+**Resultado:** compilación Release x64 sin advertencias, 114 pruebas xUnit (+8) y 98 comprobaciones de la autoprueba (+4) en verde.
+
+- Desde el menú contextual de Multipista o los menús Pistas y Editar se elige Volumen, Paneo o Wet/Dry.
+  Se muestra una curva a la vez. Clic añade un nodo, arrastrar lo mueve y clic derecho permite teclear
+  su valor, eliminarlo o quitar la curva. Esc cierra la edición. Cada gesto confirmado se guarda y se puede
+  deshacer. Confirmar un cambio detiene el transporte, como las demás ediciones de clips.
+- El formato 5 guarda las curvas como campos opcionales. La pista usa frames del proyecto. El clip de audio
+  usa frames de su archivo para conservar la curva al mover, dividir o recortar. Los nodos se interpolan
+  linealmente y el primero y el último mantienen su valor en los extremos.
+- En pistas de audio y MIDI, buses y grupos, la curva de volumen o paneo toma el lugar del ajuste fijo.
+  En clips de audio, el volumen automatizado se suma a la ganancia fija en dB y el paneo se aplica al clip
+  antes de sumar la pista. Wet/Dry mezcla la señal original con el EQ de pista o con el EQ y compresor
+  del clip. La polaridad, la ganancia y los fundidos del clip se aplican a ambas señales.
+- `ClipDsp` y `TrackReader` aplican las curvas del clip. `MixGraph` aplica las de pista según la posición
+  exacta del transporte en reproducción y exportación. Las pruebas cubren la persistencia, el recorte,
+  el paneo mono, la equivalencia con la exportación, el límite del bucle y las reservas del hilo de audio.
+
+**Verificación en la app:**
+- [x] Abrir la curva de paneo de un clip desde Editar, añadir y mover un nodo y cerrar con Esc en la app con el dispositivo simulado.
+- [x] Teclear un paneo de 25 % en un nodo y verificar que el archivo `.onda` guarda el valor exacto.
+- [ ] Probar la eliminación de nodos y revisar el carril al 150 % y en ventana angosta.
+- [ ] Escuchar volumen, paneo y Wet/Dry en una pista, un bus y un clip de audio, y comparar con el WAV.
+- [ ] Investigar en el cierre de fase los avisos intermitentes de guardado de la autoprueba. Windows notificó
+  fallos en `File.Replace` en algunos intentos; el valor exacto verificado quedó guardado.
+
+### 2.4 Fundidos cruzados (hecho)
+
+- La compilación Release x64 quedó sin advertencias. Pasaron 124 pruebas xUnit (+10) y 103 comprobaciones de la
+  autoprueba (+5), incluidos los casos de mezcla por muestras, persistencia y reemplazo de tomas.
+- Al mover, pegar o colocar clips de audio se crea un fundido cuando el final de un clip se superpone con el inicio
+  del siguiente en una misma pista. Los solapes existentes conservan su mezcla al abrirse y pueden activarse con
+  clic derecho. Los solapes con un clip contenido por completo, con bordes iguales o con un tercer clip usan suma.
+- La franja violeta de la línea de tiempo muestra ambas curvas. El tirador ajusta la duración. El menú permite
+  elegir la forma, teclear la duración en ms, usar todo el solape o desactivar el fundido. El ajuste y la colocación
+  del clip se pueden deshacer.
+- El clip que sale baja en la misma proporción en que sube el que entra. Si se
+  acorta el fundido, queda centrado y antes y después se oye un solo clip. Silenciar un clip o abrir un proyecto
+  con su archivo ausente deja audible al otro durante el solape.
+- Los ajustes se guardan por pareja en campos opcionales del formato 5. `TrackReader` usa la misma curva en
+  reproducción y exportación, junto con las automatizaciones y los efectos de cada clip. `ClearRange` sigue
+  reemplazando el tramo al regrabar o recuperar una toma. Si el reemplazo parte un clip antes de un fundido,
+  el ajuste queda en el fragmento que aún se superpone.
+
+**Verificación en la app**
+
+- [x] Arrastrar un clip sobre otro, ajustar el tirador y verificar que una duración de 180 ms quedó guardada en el `.onda`.
+- [ ] Comprobar el menú en ventana angosta y en la revisión de diseño al 150 %.
+- [ ] Escuchar y exportar un empalme en el equipo real, y comprobar que una toma nueva sigue reemplazando la anterior.
+
 ## Fase 3 — Editor de onda y análisis
-- [ ] Selección por muestra: cortar, copiar, pegar, Mix Paste, silenciar, procesar selección (no destructivo).
-- [ ] Zoom hasta muestras individuales.
-- [ ] Espectrograma alternable o dividido.
-- [ ] Ventana flotante de analizador FFT.
+
+- [x] Selección por muestra, cortar, copiar, pegar, Pegar mezcla, silenciar y procesar con efectos y normalización.
+- [x] Zoom hasta muestras individuales, con puntos para las muestras y regla de frames al acercar.
+- [x] Espectrograma como vista completa o dividido con la onda, alineado con la regla.
+- [x] Ventana flotante de analizador FFT con tamaño seleccionable y lectura en Hz y dBFS.
+
+El corte cierra el hueco dentro del tramo abierto. Pegar inserta en el cursor o reemplaza la selección.
+Pegar mezcla suma el portapapeles desde el cursor o desde el inicio de la selección y guarda un WAV derivado
+de 32 bits flotante en los canales de la pista. Los archivos de origen se conservan. El historial permite
+deshacer y rehacer los cambios. Si se corta todo el tramo, se puede pegar desde Multipista.
+
+`WaveEdits` usa intervalos de frames con extremo final excluido. `ClipData.WaveGroup` es un campo opcional
+del formato 5 que permite reabrir juntos los fragmentos contiguos de una edición. `WaveRegionReader`
+lee los efectos de los clips para Pegar mezcla y el análisis. El espectrograma se calcula fuera del hilo de
+la interfaz. La ventana FFT sigue el cursor al detenerse y el cabezal durante la reproducción.
+
+La compilación Release x64 quedó sin advertencias. Pasaron 129 pruebas xUnit y 113 comprobaciones de la
+autoprueba. Se verificaron una selección de una muestra, el pegado de mezcla con los WAV originales intactos
+y la reapertura de los fragmentos en formato 5. Se revisó la vista dividida en ventana maximizada y angosta,
+el zoom muestra a muestra y la lectura de un tono de 1,500 Hz en el analizador flotante.
 
 ## Fase 4 — Rack, modo dual y suite DSP
 - [ ] Cadena de efectos en tiempo real por pista/bus y por selección; cadenas en Favoritos.

@@ -32,11 +32,52 @@ public sealed class TrackMix
     public PeakMeter Meter { get; } = new(2);
 }
 
+/// <summary>Un envío a un bus, compartido sin bloqueos entre la interfaz y el hilo de audio.</summary>
+public sealed class SendMix
+{
+    /// <summary>Nivel lineal del envío.</summary>
+    public volatile float Level = 1f;
+
+    /// <summary>Antes del volumen de la pista (después del EQ y el paneo).</summary>
+    public volatile bool PreFader;
+
+    /// <summary>Nivel que suena ahora, camino de <see cref="Level"/> (solo lo toca el grafo de mezcla; NaN = aún no sonó).</summary>
+    internal float Smoothed = float.NaN;
+}
+
+/// <summary>
+/// Valores que suenan ahora en una pista, camino de los pedidos (volumen, paneo y mute/solo).
+/// Los cambios llegan en rampa de unos milisegundos: mover un fader o silenciar no suena a chasquido.
+/// Solo los toca el grafo de mezcla; NaN = la pista aún no sonó (el primer valor se toma tal cual).
+/// </summary>
+internal sealed class MixSmoothing
+{
+    public float Gain = float.NaN;
+    public float Left;
+    public float Right;
+    public float Audible;
+}
+
+/// <summary>Un envío de una pista: a qué bus va y su nivel.</summary>
+public sealed record SendSetup(string Target, SendMix Mix);
+
+/// <summary>
+/// Ruteo de una pista: si es un bus (suma lo que recibe, estéreo y sin clips), a qué bus sale (null = Master) y sus envíos.
+/// </summary>
+public sealed record TrackRouting(bool IsBus, string? Output, IReadOnlyList<SendSetup> Sends)
+{
+    public static TrackRouting Master { get; } = new(false, null, []);
+}
+
 /// <summary>Un clip listo para leer: archivo absoluto y ubicación en la línea de tiempo.</summary>
 public sealed record ClipSource(string Path, long Start, long Offset, long Length, ClipData? Edits = null);
 
 /// <summary>Lo que el motor necesita saber de una pista para reproducirla (las pistas MIDI traen <paramref name="Midi"/>).</summary>
-public sealed record TrackSetup(string Id, int Channels, IReadOnlyList<ClipSource> Clips, TrackMix Mix, MidiTrackSetup? Midi = null);
+public sealed record TrackSetup(string Id, int Channels, IReadOnlyList<ClipSource> Clips, TrackMix Mix, MidiTrackSetup? Midi = null,
+    TrackRouting? Routing = null, AutomationData? Automation = null, CrossfadeSpan[]? Crossfades = null)
+{
+    public bool IsBus => Routing?.IsBus == true;
+}
 
 /// <summary>Instrumento y clips de una pista MIDI.</summary>
 public sealed record MidiTrackSetup(int Program, bool Drums, IReadOnlyList<MidiClipSource> Clips);
@@ -124,11 +165,37 @@ internal sealed class ClockMap
 /// Lee el audio de una pista para cualquier tramo de la línea de tiempo, componiendo sus clips
 /// desde disco. Solo lo usa el hilo de lectura anticipada (nunca el hilo de audio).
 /// </summary>
-internal sealed class TrackReader(int channels, IReadOnlyList<ClipSource> clips) : IDisposable
+internal sealed class TrackReader(int channels, IReadOnlyList<ClipSource> clips, bool stereo = false, CrossfadeSpan[]? crossfades = null) : IDisposable
 {
     private readonly ClipSource[] _clips = clips.OrderBy(c => c.Start).ToArray();
     private readonly Dictionary<ClipSource, OpenClip?> _open = [];
+    private readonly Dictionary<ClipSource, List<FadePart>>? _fades = AssignCrossfades(clips, crossfades);
     private float[] _temp = new float[16384];
+
+    private readonly record struct FadePart(CrossfadeSpan Span, ClipSource Other, bool Incoming);
+
+    private static Dictionary<ClipSource, List<FadePart>>? AssignCrossfades(IReadOnlyList<ClipSource> sources, CrossfadeSpan[]? fades)
+    {
+        if (fades is not { Length: > 0 }) return null;
+        var byId = new Dictionary<string, ClipSource>(StringComparer.Ordinal);
+        foreach (var source in sources)
+            if (source.Edits is { } edit) byId.TryAdd(edit.Id, source);
+        var assigned = new Dictionary<ClipSource, List<FadePart>>();
+        foreach (var fade in fades)
+        {
+            if (!fade.Enabled || !byId.TryGetValue(fade.Outgoing, out var outgoing) || !byId.TryGetValue(fade.Incoming, out var incoming))
+                continue;
+            Assign(outgoing, new(fade, incoming, false));
+            Assign(incoming, new(fade, outgoing, true));
+        }
+        return assigned;
+
+        void Assign(ClipSource source, FadePart part)
+        {
+            if (!assigned.TryGetValue(source, out var list)) assigned[source] = list = [];
+            list.Add(part);
+        }
+    }
 
     private sealed class OpenClip(WaveFileReader reader, ClipData edits) : IDisposable
     {
@@ -141,13 +208,14 @@ internal sealed class TrackReader(int channels, IReadOnlyList<ClipSource> clips)
         public void Dispose() => Reader.Dispose();
     }
 
-    public int Channels => channels;
+    public int Channels => stereo ? 2 : channels;
 
     /// <summary>Rellena <paramref name="destination"/> (frames × canales de la pista) desde <paramref name="position"/>.</summary>
     public void Read(long position, Span<float> destination)
     {
         destination.Clear();
-        int frames = destination.Length / channels;
+        int outputChannels = Channels;
+        int frames = destination.Length / outputChannels;
         foreach (var clip in _clips)
         {
             if (clip.Edits?.Muted == true) continue;
@@ -178,24 +246,50 @@ internal sealed class TrackReader(int channels, IReadOnlyList<ClipSource> clips)
             int got = read / srcChannels;
             open.NextFrame += got;
             open.Dsp.Process(_temp.AsSpan(0, got * srcChannels), from - clip.Start);
+            if (_fades is not null && _fades.TryGetValue(clip, out var fades))
+                ApplyCrossfades(fades, from, got, srcChannels);
 
-            var target = destination.Slice((int)(from - position) * channels, count * channels);
+            var target = destination.Slice((int)(from - position) * outputChannels, count * outputChannels);
+            var pan = clip.Edits?.Automation?.Pan;
             for (int f = 0; f < got; f++)
             {
-                if (channels == srcChannels)
+                int input = f * srcChannels;
+                float left = _temp[input], right = _temp[input + Math.Min(1, srcChannels - 1)];
+                if (channels == 1 && srcChannels > 1)
                 {
-                    for (int c = 0; c < channels; c++) target[f * channels + c] += _temp[f * srcChannels + c];
+                    float sum = left;
+                    for (int c = 1; c < srcChannels; c++) sum += _temp[input + c];
+                    left = right = sum / srcChannels;
                 }
-                else if (channels == 1)
+                if (outputChannels == 1)
                 {
-                    float sum = 0;
-                    for (int c = 0; c < srcChannels; c++) sum += _temp[f * srcChannels + c];
-                    target[f] += sum / srcChannels;
+                    target[f] += left;
+                    continue;
                 }
-                else
+                if (pan is { Length: > 0 })
                 {
-                    for (int c = 0; c < channels; c++) target[f * channels + c] += _temp[f * srcChannels + Math.Min(c, srcChannels - 1)];
+                    PanLaw.Gains((float)AutomationData.ValueAt(pan, sourceFrame + f), 2, out float panL, out float panR);
+                    left *= panL;
+                    right *= panR;
                 }
+                target[2 * f] += left;
+                target[2 * f + 1] += right;
+            }
+        }
+    }
+
+    private void ApplyCrossfades(List<FadePart> fades, long from, int frames, int channels)
+    {
+        foreach (var fade in fades)
+        {
+            long start = Math.Max(from, fade.Span.Start), end = Math.Min(from + frames, fade.Span.End);
+            if (end <= start || fade.Other.Edits?.Muted == true || Open(fade.Other) is null) continue;
+            for (long frame = start; frame < end; frame++)
+            {
+                double progress = fade.Span.IncomingGain(frame);
+                float gain = (float)(fade.Incoming ? progress : 1 - progress);
+                int index = (int)(frame - from) * channels;
+                for (int c = 0; c < channels; c++) _temp[index + c] *= gain;
             }
         }
     }
@@ -228,8 +322,16 @@ internal sealed class TrackPlayback : IDisposable
     public TrackPlayback(TrackSetup setup, int ringFrames, int sampleRate, ISynth? synth = null)
     {
         Setup = setup;
-        Eq = new ThreeBandEq(sampleRate, setup.Midi is null ? setup.Channels : 2);
-        if (setup.Midi is { } midi && synth is not null)
+        bool clipPan = setup.Channels == 1 && setup.Clips.Any(c => c.Edits?.Automation?.Pan is { Length: > 0 });
+        Channels = clipPan || setup.IsBus || setup.Midi is not null ? 2 : setup.Channels;
+        Eq = new ThreeBandEq(sampleRate, Channels);
+        if (setup.IsBus)
+        {
+            // Un bus no lee del disco: suma lo que le llega (lo hace el grafo de mezcla).
+            Ring = new SpscRing(2);
+            Reader = new TrackReader(2, []);
+        }
+        else if (setup.Midi is { } midi && synth is not null)
         {
             Midi = new MidiPlayback(synth, MidiSchedule.Build(midi.Clips, midi.Drums ? GeneralMidi.DrumChannel : 0), midi.Program, midi.Drums);
             Ring = new SpscRing(2);
@@ -237,15 +339,18 @@ internal sealed class TrackPlayback : IDisposable
         }
         else
         {
-            Ring = new SpscRing(ringFrames * setup.Channels);
-            Reader = new TrackReader(setup.Channels, setup.Clips);
+            Ring = new SpscRing(ringFrames * Channels);
+            Reader = new TrackReader(setup.Channels, setup.Clips, stereo: clipPan, crossfades: setup.Crossfades);
         }
     }
 
-    public TrackSetup Setup { get; }
+    /// <summary>Se reemplaza al cambiar solo el ruteo (la pista sigue leyendo sin cortes).</summary>
+    public TrackSetup Setup { get; internal set; }
     public ThreeBandEq Eq { get; }
+    public MixSmoothing Smooth { get; } = new();
     public TrackMix Mix => Setup.Mix;
-    public int Channels => Midi is null ? Setup.Channels : 2;
+    public int Channels { get; }
+    public bool IsBus => Setup.IsBus;
     public SpscRing Ring { get; }
     public TrackReader Reader { get; }
     public MidiPlayback? Midi { get; }

@@ -92,6 +92,7 @@ internal sealed class PianoRollRenderer
     public bool SnapEnabled { get; set; } = true;
     public bool HasFocus => _canvas.FocusState != FocusState.Unfocused;
     public int SelectedCount => _selected.Count;
+    internal double VisibleStartFrame => _viewStart;
 
     private ClipView? Clip => _vm.PianoRollClip;
     private ClipData? Data => Clip?.Data;
@@ -152,7 +153,7 @@ internal sealed class PianoRollRenderer
         if (Data is not { } clip) return;
         double width = Math.Max(100, Width - KeyboardWidth - 12);
         _framesPerDip = Math.Max(4, clip.Length * 1.04 / width);
-        _viewStart = clip.Start - clip.Length * 0.01;
+        _viewStart = Math.Max(0, clip.Start - clip.Length * 0.01);
         var inWindow = Notes.Where(n => n.Start >= clip.Offset && n.Start < clip.Offset + clip.Length).ToList();
         double center = inWindow.Count > 0 ? (inWindow.Min(n => n.Key) + inWindow.Max(n => n.Key)) / 2.0 : 62;
         double visibleKeys = GridBottom / _keyHeight;
@@ -195,7 +196,7 @@ internal sealed class PianoRollRenderer
         {
             float x = X(f);
             ds.DrawLine(x, 0, x, h, BarLine);
-            ds.DrawText((Math.Round(f / bar) + 1).ToString(), x + 3, 1, Muted, _keyFormat);
+            ds.DrawText((Math.Round(f / bar) + 1).ToString(), new Rect(x + 3, 0, 48, 14), Muted, _keyFormat);
         }
 
         // Fuera del clip: sombreado (esas notas no suenan)
@@ -574,9 +575,7 @@ internal sealed class PianoRollRenderer
         int delta = point.Properties.MouseWheelDelta;
         if ((e.KeyModifiers & VirtualKeyModifiers.Control) != 0)
         {
-            double anchor = FrameAt(point.Position.X);
-            _framesPerDip = Math.Clamp(_framesPerDip * (delta > 0 ? 0.8 : 1.25), 2, _vm.Project.SampleRate);
-            _viewStart = anchor - (point.Position.X - KeyboardWidth) * _framesPerDip;
+            ZoomTimeAt(point.Position.X, delta > 0 ? 0.8 : 1.25);
         }
         else if ((e.KeyModifiers & VirtualKeyModifiers.Menu) != 0)
         {
@@ -585,7 +584,7 @@ internal sealed class PianoRollRenderer
         else if ((e.KeyModifiers & VirtualKeyModifiers.Shift) != 0 || point.Properties.IsHorizontalMouseWheel)
         {
             int sign = point.Properties.IsHorizontalMouseWheel ? Math.Sign(delta) : -Math.Sign(delta);
-            _viewStart += sign * (Width - KeyboardWidth) * _framesPerDip * 0.1;
+            ScrollTime(sign);
         }
         else
         {
@@ -594,6 +593,19 @@ internal sealed class PianoRollRenderer
         }
         e.Handled = true;
         _canvas.Invalidate();
+    }
+
+    internal void ZoomTimeAt(double x, double factor)
+    {
+        double anchor = FrameAt(x);
+        _framesPerDip = Math.Clamp(_framesPerDip * factor, 2, _vm.Project.SampleRate);
+        _viewStart = Math.Max(0, anchor - (x - KeyboardWidth) * _framesPerDip);
+    }
+
+    internal void ScrollTime(int direction)
+    {
+        double step = Math.Max(0, Width - KeyboardWidth) * _framesPerDip * 0.1;
+        _viewStart = Math.Max(0, _viewStart + direction * step);
     }
 
     // ---------- sonido de prueba ----------

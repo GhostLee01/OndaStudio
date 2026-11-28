@@ -90,11 +90,24 @@ public sealed class AudioFiles(string toolsFolder)
     }
 
     public static TrackSetup[] Setups(ProjectData project, string projectPath) =>
-        project.Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi ? 2 : t.Channels,
-            t.IsMidi ? [] : t.Clips.Select(c => new ClipSource(ProjectStore.Resolve(projectPath, c.File), c.Start, c.Offset, c.Length, c)).ToArray(),
-            new TrackMix { Gain = t.VolumeDb <= -60 ? 0 : (float)Math.Pow(10, t.VolumeDb / 20), Pan = (float)t.Pan, Mute = t.Mute, Solo = t.Solo,
+        project.Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi || t.IsBus ? 2 : t.Channels,
+            t.IsMidi || t.IsBus ? [] : t.Clips.Select(c => new ClipSource(ProjectStore.Resolve(projectPath, c.File), c.Start, c.Offset, c.Length, c)).ToArray(),
+            new TrackMix { Gain = GainOf(t.VolumeDb), Pan = (float)t.Pan, Mute = t.Mute, Solo = t.Solo,
                 LowDb = (float)t.LowDb, MidDb = (float)t.MidDb, HighDb = (float)t.HighDb },
-            t.IsMidi ? MidiSetup(t) : null)).ToArray();
+            t.IsMidi && !t.IsBus ? MidiSetup(t) : null,
+            RoutingOf(t), t.Automation, CrossfadeSpans(t))).ToArray();
+
+    public static CrossfadeSpan[]? CrossfadeSpans(TrackData track) =>
+        track.Crossfades is { Count: > 0 } ? Crossfades.Find(track).Where(span => span.Enabled).ToArray() : null;
+
+    /// <summary>Ganancia lineal de un volumen en dB (−60 dB o menos = silencio).</summary>
+    public static float GainOf(double db) => db <= -60 ? 0f : (float)Math.Pow(10, db / 20);
+
+    /// <summary>Ruteo de una pista tal como lo usa el motor (los niveles de envío se crean nuevos).</summary>
+    public static TrackRouting RoutingOf(TrackData track, Func<SendData, SendMix>? mixFor = null) =>
+        new(track.IsBus, track.Output, track.Sends.Select(s => new SendSetup(s.Target, mixFor?.Invoke(s) ?? NewSendMix(s))).ToArray());
+
+    public static SendMix NewSendMix(SendData send) => new() { Level = GainOf(send.LevelDb), PreFader = send.PreFader };
 
     /// <summary>Instrumento y clips de una pista MIDI tal como los usa el motor.</summary>
     public static MidiTrackSetup MidiSetup(TrackData track) => new(track.Program, track.Drums,
@@ -115,77 +128,84 @@ public sealed class AudioFiles(string toolsFolder)
         return peak;
     }
 
-    /// <summary>Mezcla exacta desde disco, sin metrónomo. Se usa el mismo lector y la misma ley de paneo que en reproducción.</summary>
+    /// <summary>
+    /// Mezcla exacta desde disco, sin metrónomo. Usa el mismo grafo de mezcla que la reproducción
+    /// (lector, EQ, paneo, buses, grupos y envíos), así el archivo suena igual que lo que se escucha.
+    /// </summary>
     public static double RenderMix(ProjectData project, string projectPath, string destination, long from, long to,
         IProgress<double>? progress = null, CancellationToken cancellation = default, SynthFactory? synths = null)
     {
         synths ??= SynthFactory.BuiltIn;
         if (from < 0 || to <= from) throw new ArgumentException("Selecciona un intervalo de audio válido.");
         var setups = Setups(project, projectPath);
-        bool solo = setups.Any(s => s.Mix.Solo);
-        var active = setups.Where(s => !s.Mix.Mute && (!solo || s.Mix.Solo)).ToArray();
-        foreach (var source in active.Where(s => s.Midi is null).SelectMany(s => s.Clips).Where(c => c.Edits?.Muted != true && c.Start < to && c.Start + c.Length > from))
-        {
-            if (!File.Exists(source.Path)) throw new FileNotFoundException("Falta un archivo del proyecto. No se exportó una mezcla incompleta.", source.Path);
-            var info = WavFile.ReadInfo(source.Path);
-            if (info.SampleRate != project.SampleRate || source.Offset + source.Length > info.Frames)
-                throw new InvalidDataException("Un archivo del proyecto está truncado o tiene otra frecuencia: " + source.Path);
-        }
-        var readers = active.Select(s => new TrackReader(s.Channels, s.Midi is null ? s.Clips : [])).ToArray();
         // Las pistas MIDI se sintetizan aquí mismo, con un sintetizador propio para la exportación.
-        var midi = active.Select(s => s.Midi is { } m
-            ? new MidiPlayback(synths.Create(project.SampleRate), MidiSchedule.Build(m.Clips, m.Drums ? GeneralMidi.DrumChannel : 0), m.Program, m.Drums)
-            : null).ToArray();
-        var eqs = active.Select(s => new ThreeBandEq(project.SampleRate, s.Midi is null ? s.Channels : 2)).ToArray();
-        var mix = new float[8192 * 2];
-        var track = new float[8192 * 2];
-        var synthLeft = new float[8192];
-        var synthRight = new float[8192];
-        double peak = 0;
+        var tracks = setups.Select(s => new TrackPlayback(s, 1, project.SampleRate, s.Midi is not null ? synths.Create(project.SampleRate) : null)).ToArray();
         try
         {
+            var graph = new MixGraph(tracks, project.SampleRate);
+            graph.UpdateAudibility();
+            for (int i = 0; i < tracks.Length; i++)
+            {
+                if (!graph.IsAudible(i) || tracks[i].IsMidi || tracks[i].IsBus) continue;
+                foreach (var source in tracks[i].Setup.Clips.Where(c => c.Edits?.Muted != true && c.Start < to && c.Start + c.Length > from))
+                {
+                    if (!File.Exists(source.Path)) throw new FileNotFoundException("Falta un archivo del proyecto. No se exportó una mezcla incompleta.", source.Path);
+                    var info = WavFile.ReadInfo(source.Path);
+                    if (info.SampleRate != project.SampleRate || source.Offset + source.Length > info.Frames)
+                        throw new InvalidDataException("Un archivo del proyecto está truncado o tiene otra frecuencia: " + source.Path);
+                }
+            }
+            var reader = new OfflineSource();
+            var mix = new float[MixGraph.MaxChunk * 2];
+            double peak = 0;
             using var writer = new WavWriter(destination, project.SampleRate, 2, SampleFormat.Float32);
             // Pre-roll limitado para estabilizar los filtros en exportaciones de selección.
             long start = Math.Max(0, from - project.SampleRate);
             for (long position = start; position < to;)
             {
                 cancellation.ThrowIfCancellationRequested();
-                int frames = (int)Math.Min(8192, to - position);
+                int frames = (int)Math.Min(MixGraph.MaxChunk, to - position);
                 if (position < from) frames = (int)Math.Min(frames, from - position);
-                Array.Clear(mix);
-                for (int i = 0; i < readers.Length; i++)
-                {
-                    var setup = active[i];
-                    if (midi[i] is { } playback)
-                    {
-                        playback.Render(position, synthLeft.AsSpan(0, frames), synthRight.AsSpan(0, frames));
-                        for (int f = 0; f < frames; f++)
-                        {
-                            track[2 * f] = synthLeft[f];
-                            track[2 * f + 1] = synthRight[f];
-                        }
-                    }
-                    else readers[i].Read(position, track.AsSpan(0, frames * setup.Channels));
-                    eqs[i].Process(track.AsSpan(0, frames * setup.Channels), setup.Mix.LowDb, setup.Mix.MidDb, setup.Mix.HighDb);
-                    PanLaw.Gains(setup.Mix.Pan, setup.Channels, out float left, out float right);
-                    for (int f = 0; f < frames; f++)
-                    {
-                        mix[f * 2] += track[f * setup.Channels] * left * setup.Mix.Gain;
-                        mix[f * 2 + 1] += track[f * setup.Channels + setup.Channels - 1] * right * setup.Mix.Gain;
-                    }
-                }
+                var samples = mix.AsSpan(0, frames * 2);
+                samples.Clear();
+                reader.Position = position;
+                graph.Process(samples, frames, reader, position);
                 if (position >= from)
                 {
-                    var samples = mix.AsSpan(0, frames * 2);
                     foreach (float sample in samples) peak = Math.Max(peak, Math.Abs(sample));
                     writer.Write(samples);
                     progress?.Report((double)(position + frames - from) / (to - from));
                 }
                 position += frames;
             }
+            return peak;
         }
-        finally { foreach (var reader in readers) reader.Dispose(); }
-        return peak;
+        finally { foreach (var track in tracks) track.Dispose(); }
+    }
+
+    /// <summary>Señal de las pistas para la exportación: directo del disco o del sintetizador, sin anillos.</summary>
+    private sealed class OfflineSource : IMixSource
+    {
+        private readonly float[] _left = new float[MixGraph.MaxChunk];
+        private readonly float[] _right = new float[MixGraph.MaxChunk];
+
+        public long Position { get; set; }
+
+        public bool Fill(TrackPlayback track, Span<float> buffer, int frames, bool audible)
+        {
+            if (!audible) return false; // lo que no se oye no se lee
+            if (track.Midi is { } midi)
+            {
+                midi.Render(Position, _left.AsSpan(0, frames), _right.AsSpan(0, frames));
+                for (int f = 0; f < frames; f++)
+                {
+                    buffer[2 * f] = _left[f];
+                    buffer[2 * f + 1] = _right[f];
+                }
+            }
+            else track.Reader.Read(Position, buffer);
+            return true;
+        }
     }
 
     public async Task<ExportResult> ExportAsync(ProjectData project, string projectPath, string destination, long from, long to,

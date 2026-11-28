@@ -93,13 +93,15 @@ public sealed class InputMonitor
     /// tomados de <paramref name="block"/> desde el frame <paramref name="offset"/>. Igual que al grabar:
     /// mono usa la entrada elegida; estéreo, esa y la siguiente.
     /// </summary>
-    public static void AddInput(ReadOnlySpan<float> block, int deviceChannels, int offset, Span<float> track, int trackChannels, int frames, int firstInput)
+    public static void AddInput(ReadOnlySpan<float> block, int deviceChannels, int offset, Span<float> track, int trackChannels,
+        int frames, int firstInput, bool duplicateMono = false)
     {
-        int first = Math.Clamp(firstInput, 0, Math.Max(0, deviceChannels - trackChannels));
+        int first = Math.Clamp(firstInput, 0, Math.Max(0, deviceChannels - (duplicateMono ? 1 : trackChannels)));
         for (int f = 0; f < frames; f++)
         {
             int src = (offset + f) * deviceChannels;
-            for (int c = 0; c < trackChannels; c++) track[f * trackChannels + c] += block[src + Math.Min(first + c, deviceChannels - 1)];
+            for (int c = 0; c < trackChannels; c++)
+                track[f * trackChannels + c] += block[src + Math.Min(first + (duplicateMono ? 0 : c), deviceChannels - 1)];
         }
     }
 }

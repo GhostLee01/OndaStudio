@@ -242,6 +242,30 @@ public sealed class V2Phase2Tests
     }
 
     [Fact]
+    public async Task Engine_MonitoredInputFollowsALiveRoutingChange()
+    {
+        using var engine = new AudioEngine();
+        engine.Open(Simulated(), withInput: true);
+        engine.MetronomeEnabled = false;
+        var mix = new TrackMix { Monitor = true };
+        engine.SetTracks([new TrackSetup("voz", 1, [], mix)]);
+        Assert.True(await TrackPeak(mix) > 0.3f);
+
+        // Como en la app: primero se agrega el bus y después la pista sale por él, sin reconstruir el motor.
+        var bus = new TrackMix();
+        Assert.True(engine.TryUpdateRouting([
+            new TrackSetup("voz", 1, [], mix, null, TrackRouting.Master),
+            new TrackSetup("bus", 2, [], bus, null, new TrackRouting(true, null, [])),
+        ]));
+        Assert.True(engine.TryUpdateRouting([
+            new TrackSetup("voz", 1, [], mix, null, new TrackRouting(false, "bus", [])),
+            new TrackSetup("bus", 2, [], bus, null, new TrackRouting(true, null, [])),
+        ]));
+        float through = await TrackPeak(bus);
+        Assert.True(through > 0.2f, $"por el bus: {through}");
+    }
+
+    [Fact]
     public async Task Engine_MonitorFollowsTheChosenInputAndSolo()
     {
         using var engine = new AudioEngine();

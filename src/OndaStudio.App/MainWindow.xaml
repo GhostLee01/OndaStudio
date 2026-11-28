@@ -66,7 +66,7 @@
                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE838;" /></MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
                 </MenuBarItem>
-                <MenuBarItem Title="Editar">
+                <MenuBarItem x:Name="EditMenu" Title="Editar">
                     <MenuFlyoutItem Text="{x:Bind ViewModel.UndoLabel, Mode=OneWay}" KeyboardAcceleratorTextOverride="Ctrl+Z" Click="{x:Bind ViewModel.Undo}" IsEnabled="{x:Bind ViewModel.CanUndo, Mode=OneWay}" />
                     <MenuFlyoutItem Text="{x:Bind ViewModel.RedoLabel, Mode=OneWay}" KeyboardAcceleratorTextOverride="Ctrl+Y" Click="{x:Bind ViewModel.Redo}" IsEnabled="{x:Bind ViewModel.CanRedo, Mode=OneWay}" />
                     <MenuFlyoutSeparator />
@@ -84,7 +84,7 @@
                     <MenuFlyoutSubItem x:Name="PresetsMenu" Text="Aplicar preset de edición" />
                     <MenuFlyoutItem Text="Normalizar a −1 dBFS" Click="Normalize_Click" IsEnabled="{x:Bind ViewModel.CanEditAudioClip, Mode=OneWay}" />
                 </MenuBarItem>
-                <MenuBarItem Title="Pistas">
+                <MenuBarItem x:Name="TracksMenu" Title="Pistas">
                     <MenuFlyoutItem Text="Agregar pista mono" KeyboardAcceleratorTextOverride="Ctrl+T" Click="AddMono_Click">
                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE720;" /></MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
@@ -93,6 +93,12 @@
                     </MenuFlyoutItem>
                     <MenuFlyoutItem Text="Agregar pista MIDI" KeyboardAcceleratorTextOverride="Ctrl+Mayús+T" Click="AddMidi_Click">
                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8D6;" /></MenuFlyoutItem.Icon>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Agregar bus auxiliar (recibe envíos)" Click="AddBus_Click">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
+                    </MenuFlyoutItem>
+                    <MenuFlyoutItem Text="Agregar grupo (con la pista seleccionada)" Click="AddGroup_Click">
+                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE902;" /></MenuFlyoutItem.Icon>
                     </MenuFlyoutItem>
                     <MenuFlyoutSeparator />
                     <MenuFlyoutItem Text="Subir la pista seleccionada" KeyboardAcceleratorTextOverride="Alt+↑" Click="{x:Bind ViewModel.MoveSelectedTrackUp}" />
@@ -462,6 +468,13 @@
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8D6;" /></MenuFlyoutItem.Icon>
                                 </MenuFlyoutItem>
                                 <MenuFlyoutItem Text="Batería MIDI" Click="AddDrums_Click" />
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Text="Bus auxiliar · reverb, delay, envíos" Click="AddBus_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Text="Grupo · suma varias pistas (incluye la seleccionada)" Click="AddGroup_Click">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE902;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
                                 <MenuFlyoutSeparator />
                                 <MenuFlyoutItem Text="Desde un archivo de audio o MIDI…" Click="Import_Click">
                                     <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B5;" /></MenuFlyoutItem.Icon>

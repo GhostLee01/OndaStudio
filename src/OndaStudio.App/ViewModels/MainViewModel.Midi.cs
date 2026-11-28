@@ -235,7 +235,7 @@ public sealed partial class MainViewModel
                 Project.BeatsPerBar = file.BeatsPerBar;
                 Project.BeatUnit = file.BeatUnit;
                 // Las pistas vacías (la «Pista 1» inicial) dejan su lugar a las del archivo.
-                Project.Tracks.RemoveAll(t => t.Clips.Count == 0);
+                Project.Tracks.RemoveAll(t => t.Clips.Count == 0 && !t.IsBus);
             }
             for (int i = 0; i < file.Tracks.Count; i++)
             {

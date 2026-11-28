@@ -50,7 +50,8 @@ public sealed partial class MainWindow
         if (!ViewModel.CanEditAudioClip || ViewModel.SelectedClip is not { } clip) return;
         ViewModel.StopPlayback();
         var data = ClipEdits.Copy(clip.Data);
-        double duration = (double)data.Length / ViewModel.Project.SampleRate;
+        var selection = ViewModel.IsEditorView ? ViewModel.WaveSelection() : null;
+        double duration = (double)(selection is { } range ? range.To - range.From : data.Length) / ViewModel.Project.SampleRate;
         var gain = Number("Amplificar (dB)", data.GainDb, -60, 24, 0.5);
         var fadeIn = Number("Fundido de entrada (segundos)", (double)data.FadeIn / ViewModel.Project.SampleRate, 0, duration, 0.01);
         var fadeOut = Number("Fundido de salida (segundos)", (double)data.FadeOut / ViewModel.Project.SampleRate, 0, duration, 0.01);
@@ -153,7 +154,7 @@ public sealed partial class MainWindow
         panel.Children.Add(new TextBlock { Text = "Compresor: ataque 10 ms · liberación 100 ms. Normalizar a −1 dBFS está en el menú Editar.", TextWrapping = TextWrapping.Wrap, FontSize = 12 });
         panel.Children.Add(saveRow);
         var content = new ScrollViewer { Content = panel, MaxHeight = 520, Width = 500, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        if (await ShowEditorDialogAsync("Efectos y fundidos", content) != ContentDialogResult.Primary) return;
+        if (await ShowEditorDialogAsync(selection is not null ? "Procesar selección" : "Efectos y fundidos", content) != ContentDialogResult.Primary) return;
         data.GainDb = Value(gain); data.Invert = invert.IsChecked == true;
         data.LowDb = Value(low); data.MidDb = Value(mid); data.HighDb = Value(high);
         data.Compressor = compressor.IsChecked == true; data.ThresholdDb = Value(threshold, -18); data.Ratio = Value(ratio, 4);

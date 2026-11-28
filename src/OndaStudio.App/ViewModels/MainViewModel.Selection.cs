@@ -43,6 +43,7 @@ public sealed partial class MainViewModel
 
     public void SelectAllClips()
     {
+        if (IsEditorView) { SelectWaveRegion(); return; }
         var all = Tracks.SelectMany(t => t.Clips).ToList();
         if (all.Count == 0) return;
         foreach (var clip in all) _selectedClipIds.Add(clip.Data.Id);
@@ -65,13 +66,15 @@ public sealed partial class MainViewModel
     /// Edición que cambia los datos y las vistas en el mismo lugar (sin recrear las pistas, así no se
     /// pierde el foco ni se corta la reproducción). Ediciones seguidas con la misma clave se deshacen juntas.
     /// </summary>
-    private void EditInPlace(string name, Action edit, string? mergeKey = null)
+    private void EditInPlace(string name, Action edit, string? mergeKey = null, bool autoCrossfades = false)
     {
         if (!CanEdit || ProjectPath is null) return;
         string before = EditHistory.Snapshot(Project);
+        var clipLocations = autoCrossfades ? Crossfades.Capture(Project) : null;
         var locked = LockedClips();
         edit();
         if (RevertIfLocked(locked, before)) return;
+        Crossfades.Update(Project, clipLocations);
         Project.FormatVersion = ProjectStore.CurrentVersion;
         History.Record(name, before, Project, mergeKey);
         SyncEngineTracks();
@@ -99,6 +102,9 @@ public sealed partial class MainViewModel
             track.Input = current.Input;
             track.Locked = current.Locked;
             track.LowDb = current.LowDb;
+            // El nivel de los envíos es en vivo, como el volumen (salida, envíos y pre/post sí van al historial).
+            foreach (var send in track.Sends)
+                if (current.Sends.FirstOrDefault(s => s.Target == send.Target) is { } live) send.LevelDb = live.LevelDb;
             track.MidDb = current.MidDb;
             track.HighDb = current.HighDb;
             track.Program = current.Program;
@@ -139,7 +145,7 @@ public sealed partial class MainViewModel
         EditInPlace(clips.Count == 1 ? "Mover clip" : $"Mover {clips.Count} clips", () =>
         {
             foreach (var clip in clips) clip.Data.Start += step;
-        }, "nudge-time");
+        }, "nudge-time", autoCrossfades: true);
         double ms = Math.Abs(step) * 1000.0 / Project.SampleRate;
         string amount = ms < 1000 ? $"{ms:0.#} ms" : TimeFormat.Short(ms / 1000);
         StatusText = $"Movido {(step > 0 ? "→" : "←")} {amount} · flechas: tiempo (Ctrl = compás, Mayús = 1 ms) · Ctrl+Z deshace";
@@ -167,9 +173,9 @@ public sealed partial class MainViewModel
                 return;
             }
             var to = Tracks[target];
-            if (to.IsMidi != clip.IsMidi)
+            if (!to.Data.Accepts(clip.Data))
             {
-                StatusText = clip.IsMidi ? "Los clips MIDI solo pueden ir a pistas MIDI." : "Los clips de audio solo pueden ir a pistas de audio.";
+                StatusText = to.IsBus ? "Los buses y grupos no llevan clips." : clip.IsMidi ? "Los clips MIDI solo pueden ir a pistas MIDI." : "Los clips de audio solo pueden ir a pistas de audio.";
                 return;
             }
             moves.Add((clip, from, to));
@@ -183,7 +189,7 @@ public sealed partial class MainViewModel
                 to.Data.Clips.Add(clip.Data);
                 to.Clips.Add(clip);
             }
-        }, "nudge-track");
+        }, "nudge-track", autoCrossfades: true);
         if (SelectedClip is { } primary) SelectedTrack = Tracks.First(t => t.Clips.Contains(primary));
     }
 
@@ -201,9 +207,9 @@ public sealed partial class MainViewModel
             var from = Tracks.First(t => t.Clips.Contains(clip));
             int target = Math.Clamp(Tracks.IndexOf(from) + deltaTracks, 0, Tracks.Count - 1);
             var to = Tracks[target];
-            if (to.IsMidi != clip.IsMidi)
+            if (!to.Data.Accepts(clip.Data))
             {
-                StatusText = "Algunos clips no pueden ir a esa pista (audio y MIDI van en pistas distintas).";
+                StatusText = to.IsBus ? "Los buses y grupos no llevan clips." : "Algunos clips no pueden ir a esa pista (audio y MIDI van en pistas distintas).";
                 return;
             }
             moves.Add((clip, from, to));
@@ -219,7 +225,7 @@ public sealed partial class MainViewModel
                 to.Data.Clips.Add(clip.Data);
                 to.Clips.Add(clip);
             }
-        });
+        }, autoCrossfades: true);
         if (SelectedClip is { } primary) SelectedTrack = Tracks.First(t => t.Clips.Contains(primary));
     }
 
@@ -263,6 +269,21 @@ public sealed partial class MainViewModel
     /// <summary>Aplica un preset a todos los clips de audio seleccionados.</summary>
     public void ApplyPreset(EffectPreset preset)
     {
+        if (IsEditorView && WaveSelection() is not null)
+        {
+            ProcessWaveSelection($"Preset «{preset.Name}» en la selección", (clip, offset, length) =>
+            {
+                preset.ApplyTo(clip, Project.SampleRate);
+                if (preset.FadeInSeconds is null && preset.FadeOutSeconds is null) return;
+                if (preset.FadeInSeconds is { } fadeIn)
+                    clip.FadeIn = Math.Clamp((long)Math.Round(fadeIn * Project.SampleRate), 0, length);
+                if (preset.FadeOutSeconds is { } fadeOut)
+                    clip.FadeOut = Math.Clamp((long)Math.Round(fadeOut * Project.SampleRate), 0, length);
+                clip.EnvelopeOffset = offset;
+                clip.EnvelopeLength = length;
+            });
+            return;
+        }
         var clips = SelectedClips.Where(c => !c.IsMidi).ToList();
         if (clips.Count == 0)
         {

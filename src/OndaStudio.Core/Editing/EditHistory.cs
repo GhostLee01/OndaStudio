@@ -76,13 +76,14 @@ public static class ClipEdits
         return copy;
     }
 
-    public static ClipData Split(ClipData clip, long at)
+    public static ClipData Split(ClipData clip, long at, TrackData? track = null)
     {
         if (at <= clip.Start || at >= clip.End) throw new ArgumentOutOfRangeException(nameof(at));
         var right = Slice(clip, at, clip.End);
         clip.EnvelopeLength = clip.EnvelopeLength > 0 ? clip.EnvelopeLength : clip.Length;
         clip.Length = at - clip.Start;
         PruneNotes(clip);
+        if (track is not null) Crossfades.RelinkSplitTail(track, clip, right);
         return right;
     }
 
@@ -102,7 +103,7 @@ public static class ClipEdits
     /// se recorta, se parte en dos o se quita (así una toma nueva reemplaza a la anterior en vez de
     /// sumarse encima). Los archivos no se tocan. Devuelve cuántos frames de clips se reemplazaron.
     /// </summary>
-    public static long ClearRange(List<ClipData> clips, long from, long to, ClipData? except = null)
+    public static long ClearRange(List<ClipData> clips, long from, long to, ClipData? except = null, TrackData? track = null)
     {
         if (to <= from) return 0;
         long replaced = 0;
@@ -114,6 +115,7 @@ public static class ClipEdits
             {
                 var right = Slice(clip, to, clip.End);
                 Trim(clip, clip.Start, from);
+                if (track is not null) Crossfades.RelinkSplitTail(track, clip, right);
                 clips.Insert(clips.IndexOf(clip) + 1, right);
             }
             else if (clip.Start < from) Trim(clip, clip.Start, from);
@@ -179,7 +181,7 @@ public static class ClipEdits
     /// Fundido sobre un tramo del clip (selección del editor): el clip se parte en los bordes del tramo y el trozo
     /// central recibe el fundido completo. Devuelve ese trozo.
     /// </summary>
-    public static ClipData FadeRange(List<ClipData> clips, ClipData clip, long from, long to, bool fadeIn)
+    public static ClipData FadeRange(List<ClipData> clips, ClipData clip, long from, long to, bool fadeIn, TrackData? track = null)
     {
         from = Math.Max(from, clip.Start);
         to = Math.Min(to, clip.End);
@@ -187,14 +189,14 @@ public static class ClipEdits
         var target = clip;
         if (from > target.Start)
         {
-            var right = Split(target, from);
+            var right = Split(target, from, track);
             clips.Insert(clips.IndexOf(target) + 1, right);
             RebaseEnvelope(target);
             target = right;
         }
         if (to < target.End)
         {
-            var right = Split(target, to);
+            var right = Split(target, to, track);
             clips.Insert(clips.IndexOf(target) + 1, right);
             RebaseEnvelope(right);
         }

@@ -56,6 +56,8 @@ public sealed partial class MainWindow : Window
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
 
         _timeline = new TimelineRenderer(RulerCanvas, LanesCanvas, OverlayCanvas, HScroll, ViewModel);
+        EditMenu.Items.Add(_timeline.AutomationMenu("Automatización de clip", () => ViewModel.SelectedTrack, () => ViewModel.SelectedClip));
+        TracksMenu.Items.Add(_timeline.AutomationMenu("Automatización de pista", () => ViewModel.SelectedTrack));
         _timeline.EffectsRequested += () => Effects_Click(this, new RoutedEventArgs());
         _pianoRoll = new PianoRollRenderer(PianoRollCanvas, ViewModel);
         foreach (var grid in PianoRollRenderer.Grids) GridCombo.Items.Add(grid.Name);
@@ -164,6 +166,9 @@ public sealed partial class MainWindow : Window
 
     public void ZoomFit() => FitCurrentView();
 
+    /// <summary>Desplaza la lista de pistas al final (true) o al principio (autoprueba: ver los buses agregados).</summary>
+    public void ScrollTracks(bool toEnd) => TracksScroll.ChangeView(null, toEnd ? TracksScroll.ScrollableHeight : 0, null, true);
+
     // ---------- bucle de dibujo ----------
 
     private void OnRendering(object? sender, object e)
@@ -268,10 +273,8 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        // En la vista de edición las teclas que cambian o quitan clips enteros no actúan (evita borrar sin querer).
-        if (ViewModel.IsEditorView && (arrow || e.Key == VirtualKey.Delete || (e.Key == VirtualKey.X && ctrl)))
+        if (ViewModel.IsEditorView && WaveEditor.HandleKey(e.Key, ctrl, shift, alt))
         {
-            ViewModel.StatusMessage("Cortar o borrar solo la selección llega en la fase 3. Para quitar el clip, vuelve a la multipista (F12).");
             e.Handled = true;
             return;
         }
@@ -307,6 +310,7 @@ public sealed partial class MainWindow : Window
             case VirtualKey.Delete: ViewModel.DeleteClip(); break;
             case VirtualKey.L when !ctrl: ViewModel.LoopEnabled = !ViewModel.LoopEnabled; break;
             case VirtualKey.Escape:
+                if (_timeline.CloseAutomation()) break;
                 _timeline.CancelDrag();
                 WaveEditor.Cancel();
                 ViewModel.SetSelection(0, 0);
@@ -400,6 +404,10 @@ public sealed partial class MainWindow : Window
     private void AddMidi_Click(object sender, RoutedEventArgs e) => ViewModel.AddMidiTrack();
 
     private void AddDrums_Click(object sender, RoutedEventArgs e) => ViewModel.AddMidiTrack(drums: true);
+
+    private void AddBus_Click(object sender, RoutedEventArgs e) => ViewModel.AddBus(OndaStudio.Core.Project.TrackKind.Bus);
+
+    private void AddGroup_Click(object sender, RoutedEventArgs e) => ViewModel.AddBus(OndaStudio.Core.Project.TrackKind.Group);
 
     private void NewMidiClip_Click(object sender, RoutedEventArgs e) => ViewModel.CreateMidiClip();
 
@@ -555,6 +563,9 @@ public sealed partial class MainWindow : Window
     public void ShowAudioSettings() => AudioButton.Flyout?.ShowAt(AudioButton);
 
     public void HideAudioSettings() => AudioButton.Flyout?.Hide();
+
+    internal void ShowAutomation(TrackViewModel track, ClipView clip, AutomationParameter parameter) =>
+        _timeline.ShowAutomation(track, clip, parameter);
 
     private async void Shortcuts_Click(object sender, RoutedEventArgs e)
     {
@@ -725,6 +736,7 @@ public sealed partial class MainWindow : Window
         }
         _closing = true;
         CompositionTarget.Rendering -= OnRendering;
+        WaveEditor.CloseAnalysis();
         SaveWindowPlacement();
         ViewModel.Dispose();
         RulerCanvas.RemoveFromVisualTree();

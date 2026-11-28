@@ -24,6 +24,24 @@ public sealed class ProjectData
 
 public enum MediaKind { Audio, Midi, Video }
 
+/// <summary>Clase de pista: normal (audio o MIDI, con clips), bus auxiliar (recibe envíos) o grupo (recibe la salida de sus pistas).</summary>
+public enum TrackKind { Normal, Bus, Group }
+
+/// <summary>Envío de una pista a un bus: nivel y si se toma antes o después del volumen.</summary>
+public sealed class SendData
+{
+    /// <summary>Id del bus que recibe el envío.</summary>
+    public string Target { get; set; } = "";
+
+    /// <summary>Nivel del envío en dB (−60 = apagado, hasta +6).</summary>
+    public double LevelDb { get; set; }
+
+    /// <summary>Pre-fader: después del EQ y el paneo, antes del volumen de la pista.</summary>
+    public bool PreFader { get; set; }
+
+    public SendData Clone() => new() { Target = Target, LevelDb = LevelDb, PreFader = PreFader };
+}
+
 /// <summary>Un archivo de la lista del proyecto; la ruta es relativa a su carpeta.</summary>
 public sealed class MediaItem
 {
@@ -81,6 +99,29 @@ public sealed class TrackData
     /// <summary>Pista MIDI de batería (canal 10 de General MIDI).</summary>
     public bool Drums { get; set; }
 
+    /// <summary>Formato 5: normal, bus o grupo (los buses y grupos son estéreo y no llevan clips).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public TrackKind Kind { get; set; }
+
+    /// <summary>Formato 5: id del bus o grupo al que sale la pista; null = Master.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Output { get; set; }
+
+    /// <summary>Formato 5: envíos a buses.</summary>
+    public List<SendData> Sends { get; set; } = [];
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutomationData? Automation { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CrossfadeData>? Crossfades { get; set; }
+
+    [JsonIgnore]
+    public bool IsBus => Kind != TrackKind.Normal;
+
+    /// <summary>Si un clip puede ir en esta pista: audio en pistas de audio, MIDI en pistas MIDI y nada en buses.</summary>
+    public bool Accepts(ClipData clip) => !IsBus && IsMidi == clip.IsMidi;
+
     public List<ClipData> Clips { get; set; } = [];
 }
 
@@ -102,6 +143,9 @@ public sealed class MidiNote
 public sealed class ClipData
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    /// <summary>Identifica los fragmentos contiguos de una edición de onda.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaveGroup { get; set; }
     public bool Muted { get; set; }
     public string? Name { get; set; }
     public double GainDb { get; set; }
@@ -118,6 +162,9 @@ public sealed class ClipData
     public bool Compressor { get; set; }
     public double ThresholdDb { get; set; } = -18;
     public double Ratio { get; set; } = 4;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AutomationData? Automation { get; set; }
     /// <summary>Ruta relativa a la carpeta del proyecto (vacía en los clips MIDI).</summary>
     public string File { get; set; } = "";
 
@@ -148,8 +195,8 @@ public static class ProjectStore
     public const string LegacyExtension = ".ondaproj";
     public const string AudioFolderName = "Audio";
 
-    /// <summary>Versión del formato: 1 grabación, 2 edición y efectos, 3 MIDI, 4 Onda Studio 2.0.</summary>
-    public const int CurrentVersion = 4;
+    /// <summary>Versión del formato: 1 grabación, 2 edición y efectos, 3 MIDI, 4 Onda Studio 2.0, 5 buses, grupos y envíos.</summary>
+    public const int CurrentVersion = 5;
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
@@ -203,6 +250,17 @@ public static class ProjectStore
             t.LowDb = Math.Clamp(t.LowDb, -18, 18); t.MidDb = Math.Clamp(t.MidDb, -18, 18); t.HighDb = Math.Clamp(t.HighDb, -18, 18);
             if (t.IsMidi) t.Channels = 2;
             t.Clips ??= [];
+            t.Sends ??= [];
+            t.Automation = t.Automation?.Sanitize(clip: false);
+            if (!Enum.IsDefined(t.Kind)) t.Kind = TrackKind.Normal;
+            if (t.IsBus)
+            {
+                // Un bus solo suma lo que recibe: es estéreo y no graba ni lleva clips.
+                t.IsMidi = false;
+                t.Channels = 2;
+                t.Armed = false;
+                t.Clips.Clear();
+            }
             foreach (var c in t.Clips)
             {
                 if (c.Start < 0 || c.Offset < 0 || c.Length <= 0 || c.Start > long.MaxValue - c.Length || c.Offset > long.MaxValue - c.Length)
@@ -215,6 +273,7 @@ public static class ProjectStore
                 if (!Enum.IsDefined(c.FadeOutCurve)) c.FadeOutCurve = FadeCurve.Linear;
                 if (t.IsMidi) c.Notes ??= [];
                 else c.Notes = null;
+                c.Automation = c.Automation?.Sanitize(clip: true);
                 if (c.Notes is { } notes)
                 {
                     notes.RemoveAll(n => n is null || n.Start < 0 || n.Length <= 0 || n.Start > long.MaxValue - n.Length);
@@ -227,6 +286,9 @@ public static class ProjectStore
                 }
             }
         }
+        // Salidas y envíos a pistas que no existen, que no son buses o que formarían un ciclo se descartan.
+        Routing.Sanitize(project);
+        Crossfades.Update(project);
         return project;
     }
 

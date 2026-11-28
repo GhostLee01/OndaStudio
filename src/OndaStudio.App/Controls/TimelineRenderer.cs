@@ -24,7 +24,7 @@ namespace OndaStudio.App.Controls;
 /// tomas en vivo, cursor y cabezal. La onda se dibuja como un polígono por clip y canal,
 /// así se mantiene fluida aunque haya muchas pistas.
 /// </summary>
-internal sealed class TimelineRenderer
+internal sealed partial class TimelineRenderer
 {
     private static readonly Color LaneA = Color.FromArgb(255, 14, 17, 23);
     private static readonly Color LaneB = Color.FromArgb(255, 17, 20, 27);
@@ -108,6 +108,7 @@ internal sealed class TimelineRenderer
         lanes.SizeChanged += (_, _) => ViewChanged();
         vm.TimelineChanged += () =>
         {
+            _crossfades.Clear();
             if (!_fitted && _lanes.ActualWidth > 0)
             {
                 _fitted = true;
@@ -299,9 +300,12 @@ internal sealed class TimelineRenderer
                     DrawClipControls(ds, clip, i * th, th, track.Locked);
                 }
             }
+            DrawCrossfades(ds, track, (i + 1) * th);
             if (track.IsMidi && track.Clips.Count == 0 && !_vm.IsRecording && w > 260)
                 ds.DrawText("Pista MIDI · doble clic para crear un clip y escribir notas, o graba con tu teclado (R)",
                     new Rect(16, i * th + th / 2 - 9, w - 32, 18), RulerMuted, _clipFormat);
+            else if (track.IsBus && w > 260)
+                ds.DrawText(track.BusLaneHint, new Rect(16, i * th + th / 2 - 9, w - 32, 18), RulerMuted, _clipFormat);
         }
 
         // Tomas MIDI en curso: las notas aparecen mientras se tocan.
@@ -580,6 +584,7 @@ internal sealed class TimelineRenderer
         float h = (float)sender.ActualHeight;
         if (_vm.HasSelection)
             ds.FillRectangle(X(_vm.SelectionStart), 0, Math.Max(1, X(_vm.SelectionEnd) - X(_vm.SelectionStart)), h, Color.FromArgb(22, 56, 189, 248));
+        DrawAutomation(ds);
         if (_dragClip is not null && _dragMoved)
         {
             if (_groupDrag)
@@ -633,6 +638,16 @@ internal sealed class TimelineRenderer
         bool ctrl = (e.KeyModifiers & VirtualKeyModifiers.Control) != 0;
         _overlay.IsTabStop = true;
         _overlay.Focus(FocusState.Programmatic);
+        if (ActiveAutomation() is { } automation && PressAutomation(automation, p, e))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (!ctrl && PressCrossfade(track, lane, frame, p, e))
+        {
+            e.Handled = true;
+            return;
+        }
 
         var direct = clip is { IsMidi: false } && !track.Locked ? HitDirect(clip.Data, lane, p) : Direct.None;
 
@@ -734,7 +749,24 @@ internal sealed class TimelineRenderer
         {
             Item("Editar la onda (doble clic o F12)", () => _vm.ShowEditor(clip));
             Item("Ganancia del clip…", () => ClipShapes.TypeGain(_vm, clip, _overlay, p), !track.Locked);
+            var clipAutomation = AutomationMenu("Automatización de clip", () => track, () => clip);
+            clipAutomation.IsEnabled = !track.Locked;
+            menu.Items.Add(clipAutomation);
             menu.Items.Add(new MenuFlyoutSeparator());
+        }
+        var trackAutomation = AutomationMenu("Automatización de pista", () => track);
+        trackAutomation.IsEnabled = !track.Locked;
+        menu.Items.Add(trackAutomation);
+        if (!track.Locked)
+        {
+            foreach (var span in CrossfadesFor(track))
+            {
+                if (frame < span.Start || frame >= span.End) continue;
+                var crossfade = new MenuFlyoutSubItem { Text = "Fundido cruzado" };
+                AddCrossfadeCommands(crossfade.Items, track, span, p);
+                menu.Items.Add(crossfade);
+                break;
+            }
         }
         Item("Dividir en el cursor (S)", _vm.SplitSelected, clip is not null);
         Item("Duplicar (Ctrl+D)", _vm.DuplicateClip, clip is not null);
@@ -793,6 +825,18 @@ internal sealed class TimelineRenderer
     }
     private void OnLaneMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_crossfadeDrag is not null)
+        {
+            DragCrossfade(e.GetCurrentPoint(_overlay).Position);
+            e.Handled = true;
+            return;
+        }
+        if (_automationPreview is not null)
+        {
+            MoveAutomation(e.GetCurrentPoint(_overlay).Position);
+            e.Handled = true;
+            return;
+        }
         if (_dragClip is null) return;
         var p = e.GetCurrentPoint(_overlay).Position;
         if (_direct != Direct.None)
@@ -822,6 +866,18 @@ internal sealed class TimelineRenderer
     }
     private void OnLaneReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_crossfadeDrag is not null)
+        {
+            ReleaseCrossfade();
+            e.Handled = true;
+            return;
+        }
+        if (_automationPreview is not null)
+        {
+            ReleaseAutomation();
+            e.Handled = true;
+            return;
+        }
         var clip = _dragClip;
         bool commit = _dragMoved;
         bool group = _groupDrag;
@@ -857,6 +913,10 @@ internal sealed class TimelineRenderer
     }
     public void CancelDrag()
     {
+        _crossfadeDrag = null;
+        _automationPreview = null;
+        _automationOriginal = null;
+        _automationNode = -1;
         bool cancelGesture = _direct != Direct.None && _directStarted;
         _dragClip = null; _dragMoved = false; _rangeDragging = false; _groupDrag = false; _selectOnRelease = false;
         _direct = Direct.None; _directStarted = false; _tag = null;

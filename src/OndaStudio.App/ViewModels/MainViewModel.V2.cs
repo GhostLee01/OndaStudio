@@ -21,13 +21,17 @@ public sealed partial class MainViewModel
     // ---------- vistas ----------
 
     private bool _isEditorView, _editorSolo = true;
-    private string? _editorClipId;
+    private string? _editorClipId, _editorGroupId;
 
     public bool IsEditorView => _isEditorView;
     public bool IsMultitrackView => !_isEditorView;
 
     /// <summary>Clip abierto en la vista de edición de onda (se busca por id: deshacer recrea las vistas).</summary>
-    public ClipView? EditorClip => _editorClipId is null ? null : Tracks.SelectMany(t => t.Clips).FirstOrDefault(c => c.Data.Id == _editorClipId);
+    public ClipView? EditorClip => Tracks.SelectMany(t => t.Clips).FirstOrDefault(c => c.Data.Id == _editorClipId)
+        ?? (_editorGroupId is { } group
+            ? Tracks.SelectMany(t => t.Clips).FirstOrDefault(c => c.Data.WaveGroup == group || c.Data.Id == group)
+            : null);
+    internal string? EditorRegionId => _editorGroupId ?? _editorClipId;
 
     public event Action? ViewModeChanged;
 
@@ -55,6 +59,7 @@ public sealed partial class MainViewModel
         }
         SelectClip(track, clip);
         _editorClipId = clip.Data.Id;
+        _editorGroupId = clip.Data.WaveGroup;
         _isEditorView = true;
         NotifyView();
     }
@@ -77,6 +82,7 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(IsEditorView));
         OnPropertyChanged(nameof(IsMultitrackView));
         OnPropertyChanged(nameof(EditorClip));
+        OnPropertyChanged(nameof(CanPaste));
         ViewModeChanged?.Invoke();
     }
 
@@ -86,8 +92,9 @@ public sealed partial class MainViewModel
         var target = IsEditorView && EditorSolo && EditorClip is { } clip ? TrackOf(clip) : null;
         foreach (var track in Tracks)
         {
-            track.Mix.Solo = target is null && track.Data.Solo;
-            track.Mix.Mute = target is null ? track.Data.Mute : track != target;
+            // La pista editada va en solo: así se oye por sus buses (el solo los mantiene activos) y nada más.
+            track.Mix.Solo = target is null ? track.Data.Solo : track == target;
+            track.Mix.Mute = target is null ? track.Data.Mute : track != target && !track.IsBus;
         }
     }
 
@@ -249,7 +256,7 @@ public sealed partial class MainViewModel
         if (!CanEdit || clip.IsMidi || TrackOf(clip) is not { } track || Math.Min(to, data.End) <= Math.Max(from, data.Start)) return;
         string? targetId = null;
         Edit(fadeIn ? "Fundido de entrada en la selección" : "Fundido de salida en la selección",
-            () => targetId = ClipEdits.FadeRange(track.Data.Clips, data, from, to, fadeIn).Id);
+            () => targetId = ClipEdits.FadeRange(track.Data.Clips, data, from, to, fadeIn, track.Data).Id);
         if (targetId is null || Tracks.SelectMany(t => t.Clips).FirstOrDefault(c => c.Data.Id == targetId) is not { } target) return;
         SelectClip(TrackOf(target)!, target);
         if (IsEditorView) ShowEditor(target);
@@ -259,9 +266,14 @@ public sealed partial class MainViewModel
     public IReadOnlyList<ClipView> ContiguousRun(ClipView clip)
     {
         if (TrackOf(clip) is not { } track) return [];
-        var sorted = track.Clips.Where(c => !c.IsMidi).OrderBy(c => c.Data.Start).ToList();
+        var groupId = clip.Data.WaveGroup;
+        var sorted = track.Clips.Where(c => !c.IsMidi && (groupId is null || c.Data.WaveGroup == groupId))
+            .OrderBy(c => c.Data.Start).ToList();
         static bool Follows(ClipView a, ClipView b) =>
-            a.Data.End == b.Data.Start && a.Data.Offset + a.Data.Length == b.Data.Offset && string.Equals(a.FullPath, b.FullPath, StringComparison.OrdinalIgnoreCase);
+            a.Data.End == b.Data.Start && (a.Data.WaveGroup is { } group
+                ? b.Data.WaveGroup == group
+                : b.Data.WaveGroup is null && a.Data.Offset + a.Data.Length == b.Data.Offset
+                    && string.Equals(a.FullPath, b.FullPath, StringComparison.OrdinalIgnoreCase));
         int index = sorted.IndexOf(clip), first = index, last = index;
         if (index < 0) return [];
         while (first > 0 && Follows(sorted[first - 1], sorted[first])) first--;
@@ -271,6 +283,11 @@ public sealed partial class MainViewModel
 
     public void ToggleInvert()
     {
+        if (IsEditorView && WaveSelection() is not null)
+        {
+            ProcessWaveSelection("Invertir polaridad de la selección", (clip, _, _) => clip.Invert = !clip.Invert);
+            return;
+        }
         var clips = SelectedClips.Where(c => !c.IsMidi).ToList();
         if (clips.Count == 0)
         {
@@ -377,7 +394,7 @@ public sealed partial class MainViewModel
             await ImportMidiAsync(entry.FullPath);
             return;
         }
-        if (track?.Locked == true)
+        if (track is { IsAudio: true, Locked: true })
         {
             StatusText = LockedMessage;
             return;
@@ -397,7 +414,7 @@ public sealed partial class MainViewModel
             return;
         }
         var clip = new ClipData { Name = entry.Name, File = ProjectStore.MakeRelative(ProjectPath, entry.FullPath), Start = at ?? CursorFrame, Length = frames };
-        var target = track is { IsMidi: false } ? track.Data : null;
+        var target = track is { IsAudio: true } ? track.Data : null;
         Edit("Colocar archivo", () =>
         {
             if (target is null)
@@ -406,7 +423,7 @@ public sealed partial class MainViewModel
                 Project.Tracks.Add(target);
             }
             target.Clips.Add(clip);
-        }, clip.Id);
+        }, clip.Id, autoCrossfades: true);
     }
 
     // ---------- guardar como ----------

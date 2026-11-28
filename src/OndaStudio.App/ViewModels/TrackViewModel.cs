@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Xaml.Media;
 using OndaStudio.Audio.Engine;
+using OndaStudio.Audio.Files;
 using OndaStudio.Core.Audio;
 using OndaStudio.Core.Midi;
 using OndaStudio.Core.Project;
@@ -55,9 +56,28 @@ public sealed class TrackViewModel : ObservableObject
     public string Id => Data.Id;
     public int Channels => Data.Channels;
     public bool IsMidi => Data.IsMidi;
-    public bool IsAudio => !Data.IsMidi;
-    public string ChannelsLabel => IsMidi ? "Pista MIDI · " + GeneralMidi.NameOf(Data.Program, Data.Drums) : Channels == 1 ? "Pista mono" : "Pista estéreo";
+
+    /// <summary>Pista de audio normal (graba y lleva clips de audio). Los buses no lo son.</summary>
+    public bool IsAudio => !Data.IsMidi && !Data.IsBus;
+
+    /// <summary>Bus auxiliar o grupo: suma lo que recibe, es estéreo y no lleva clips.</summary>
+    public bool IsBus => Data.IsBus;
+
+    public bool IsGroup => Data.Kind == TrackKind.Group;
+
+    public string ChannelsLabel => Data.Kind switch
+    {
+        TrackKind.Bus => "Bus auxiliar · estéreo (recibe envíos)",
+        TrackKind.Group => "Grupo · estéreo (recibe la salida de sus pistas)",
+        _ => IsMidi ? "Pista MIDI · " + GeneralMidi.NameOf(Data.Program, Data.Drums) : Channels == 1 ? "Pista mono" : "Pista estéreo",
+    };
+
     public string ArmToolTip => IsMidi ? "Armar para grabar desde el teclado MIDI" : "Armar para grabar (muestra el nivel de su entrada)";
+
+    /// <summary>Texto en el carril vacío de un bus o grupo.</summary>
+    public string BusLaneHint => IsGroup
+        ? "Grupo · suma las pistas cuyo «Out» es este grupo (no lleva clips)"
+        : "Bus auxiliar · recibe los envíos de la pestaña Bus (no lleva clips)";
 
     // ---------- instrumento (pistas MIDI) ----------
 
@@ -98,6 +118,7 @@ public sealed class TrackViewModel : ObservableObject
             if (v == Data.Name) return;
             Data.Name = v;
             OnPropertyChanged();
+            Renamed?.Invoke(this);
             _changed();
         }
     }
@@ -169,7 +190,7 @@ public sealed class TrackViewModel : ObservableObject
         set
         {
             if (value == Data.Armed) return;
-            if (value && Data.Locked)
+            if (value && (Data.Locked || IsBus))
             {
                 OnPropertyChanged();
                 return;
@@ -198,7 +219,7 @@ public sealed class TrackViewModel : ObservableObject
         get => Data.Monitor;
         set
         {
-            if (value == Data.Monitor || IsMidi) return;
+            if (value == Data.Monitor || !IsAudio) return;
             Data.Monitor = value;
             Mix.Monitor = value;
             OnPropertyChanged();
@@ -214,7 +235,9 @@ public sealed class TrackViewModel : ObservableObject
         OnPropertyChanged(nameof(Monitoring));
     }
 
-    public string MonitorToolTip => IsMidi
+    public string MonitorToolTip => IsBus
+        ? "Los buses no tienen entrada: monitorea en la pista que los alimenta"
+        : IsMidi
         ? "Las pistas MIDI suenan solas al tocar el teclado"
         : "Escuchar la entrada a través de la pista (con su EQ, volumen y paneo). Usa audífonos para evitar el acople.";
 
@@ -344,6 +367,180 @@ public sealed class TrackViewModel : ObservableObject
     public bool ShowVol => Tab == 0;
     public bool ShowEq => Tab == 1;
     public bool ShowBus => Tab == 2;
+
+    // ---------- ruteo: salida y envíos ----------
+
+    /// <summary>Se avisa al renombrar (las listas de salida y envíos de las demás pistas muestran el nombre).</summary>
+    public Action<TrackViewModel>? Renamed { get; set; }
+
+    /// <summary>Pide cambiar la salida (null = Master). La valida quien la recibe (sin ciclos) y la deja en el historial.</summary>
+    public Action<TrackViewModel, string?>? OutputRequested { get; set; }
+
+    /// <summary>Pide activar o quitar el envío a un bus.</summary>
+    public Action<TrackViewModel, string, bool>? SendToggled { get; set; }
+
+    /// <summary>Pide pasar un envío a pre-fader (true) o post-fader (false).</summary>
+    public Action<TrackViewModel, string, bool>? SendPreToggled { get; set; }
+
+    private readonly Dictionary<string, SendMix> _sendMixes = [];
+    private readonly List<string?> _outputIds = [];
+    private readonly List<string> _sendIds = [];
+    private bool _refreshingRouting;
+
+    /// <summary>Opciones del «Out»: Master y los buses o grupos a los que puede salir sin formar un ciclo.</summary>
+    public ObservableCollection<string> OutputOptions { get; } = [];
+
+    /// <summary>Buses a los que envía o puede enviar sin formar un ciclo (● = envío activo).</summary>
+    public ObservableCollection<string> SendOptions { get; } = [];
+
+    public int OutputIndex
+    {
+        get => Math.Max(0, _outputIds.IndexOf(Data.Output));
+        set
+        {
+            if (_refreshingRouting || value < 0 || value >= _outputIds.Count) return;
+            string? id = _outputIds[value];
+            if (id == Data.Output) return;
+            OutputRequested?.Invoke(this, id);
+            OnPropertyChanged();
+        }
+    }
+
+    private int _sendIndex;
+
+    /// <summary>Bus que se está viendo en la pestaña Bus.</summary>
+    public int SendIndex
+    {
+        get => _sendIds.Count == 0 ? -1 : Math.Clamp(_sendIndex, 0, _sendIds.Count - 1);
+        set
+        {
+            if (_refreshingRouting || value < 0 || value >= _sendIds.Count || value == _sendIndex) return;
+            _sendIndex = value;
+            NotifySend();
+        }
+    }
+
+    public bool HasSendTargets => _sendIds.Count > 0;
+
+    private string? SendTarget => SendIndex >= 0 ? _sendIds[SendIndex] : null;
+
+    private SendData? CurrentSend => SendTarget is { } id ? Data.Sends.FirstOrDefault(s => s.Target == id) : null;
+
+    /// <summary>Selecciona el bus que se ve en la pestaña Bus.</summary>
+    public void ShowSendTo(string busId)
+    {
+        int i = _sendIds.IndexOf(busId);
+        if (i < 0) return;
+        _sendIndex = i;
+        NotifySend();
+    }
+
+    public bool SendEnabled
+    {
+        get => CurrentSend is not null;
+        set
+        {
+            if (_refreshingRouting || SendTarget is not { } id || value == SendEnabled) return;
+            SendToggled?.Invoke(this, id, value);
+            NotifySend();
+        }
+    }
+
+    public bool SendPreFader
+    {
+        get => CurrentSend?.PreFader == true;
+        set
+        {
+            if (_refreshingRouting || SendTarget is not { } id || CurrentSend is not { } send || value == send.PreFader) return;
+            SendPreToggled?.Invoke(this, id, value);
+            NotifySend();
+        }
+    }
+
+    /// <summary>Nivel del envío que se ve (en vivo, como el volumen: no pasa por el historial).</summary>
+    public double SendLevelDb
+    {
+        get => CurrentSend?.LevelDb ?? 0;
+        set
+        {
+            if (_refreshingRouting || CurrentSend is not { } send) return;
+            double v = Math.Round(Math.Clamp(value, Routing.MinSendDb, Routing.MaxSendDb), 1);
+            if (v == send.LevelDb) return;
+            send.LevelDb = v;
+            if (_sendMixes.TryGetValue(send.Target, out var mix)) mix.Level = GainOf(v);
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(SendLevelText));
+            _changed();
+        }
+    }
+
+    public string SendLevelText => CurrentSend is not { } send ? "—" : send.LevelDb <= Routing.MinSendDb ? "−∞ dB" : $"{send.LevelDb:+0.0;−0.0;0.0} dB";
+
+    private string _routingInfo = "";
+
+    /// <summary>Resumen del ruteo: en un bus o grupo, qué le llega; en una pista, a cuántos buses envía.</summary>
+    public string RoutingInfo
+    {
+        get => _routingInfo;
+        private set => SetProperty(ref _routingInfo, value);
+    }
+
+    /// <summary>Ruteo para el motor. Cada envío conserva su objeto de nivel en vivo entre reconstrucciones.</summary>
+    public TrackRouting BuildRouting()
+    {
+        // Un envío quitado se olvida: si se vuelve a activar, entra en rampa desde cero.
+        foreach (string gone in _sendMixes.Keys.Where(id => Data.Sends.All(s => s.Target != id)).ToList()) _sendMixes.Remove(gone);
+        return AudioFiles.RoutingOf(Data, send =>
+        {
+            if (!_sendMixes.TryGetValue(send.Target, out var mix)) _sendMixes[send.Target] = mix = AudioFiles.NewSendMix(send);
+            mix.Level = GainOf(send.LevelDb);
+            mix.PreFader = send.PreFader;
+            return mix;
+        });
+    }
+
+    /// <summary>Actualiza las listas de salida y envíos (las arma quien conoce todo el proyecto).</summary>
+    public void RefreshRouting(IReadOnlyList<(string? Id, string Name)> outputs, IReadOnlyList<(string Id, string Name)> sends, string info)
+    {
+        RoutingInfo = info;
+        _refreshingRouting = true;
+        try
+        {
+            if (!_outputIds.SequenceEqual(outputs.Select(o => o.Id)) || !OutputOptions.SequenceEqual(outputs.Select(o => o.Name)))
+            {
+                _outputIds.Clear();
+                _outputIds.AddRange(outputs.Select(o => o.Id));
+                OutputOptions.Clear();
+                foreach (var o in outputs) OutputOptions.Add(o.Name);
+            }
+            string? keep = _sendIds.Count > 0 ? _sendIds[Math.Clamp(_sendIndex, 0, _sendIds.Count - 1)] : null;
+            var names = sends.Select(s => (Data.Sends.Any(d => d.Target == s.Id) ? "● " : "") + s.Name).ToList();
+            if (!_sendIds.SequenceEqual(sends.Select(s => s.Id)) || !SendOptions.SequenceEqual(names))
+            {
+                _sendIds.Clear();
+                _sendIds.AddRange(sends.Select(s => s.Id));
+                SendOptions.Clear();
+                foreach (string name in names) SendOptions.Add(name);
+            }
+            _sendIndex = keep is not null && _sendIds.IndexOf(keep) is >= 0 and var i ? i : 0;
+        }
+        finally
+        {
+            _refreshingRouting = false;
+        }
+        OnPropertyChanged(nameof(OutputIndex));
+        OnPropertyChanged(nameof(HasSendTargets));
+        NotifySend();
+    }
+
+    private void NotifySend()
+    {
+        OnPropertyChanged(nameof(SendIndex));
+        OnPropertyChanged(nameof(SendEnabled));
+        OnPropertyChanged(nameof(SendPreFader));
+        OnPropertyChanged(nameof(SendLevelDb));
+        OnPropertyChanged(nameof(SendLevelText));
+    }
 
     // ---------- medidor ----------
 

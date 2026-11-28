@@ -190,6 +190,10 @@ internal static partial class SelfTest
 
             await V2Async(window, folder, check);
             await V2Phase2Async(window, folder, check);
+            await V2BusesAsync(window, folder, check);
+            await V2AutomationAsync(window, folder, check);
+            await V2CrossfadesAsync(window, folder, check);
+            await V2WaveEditingAsync(window, folder, check);
         }
         catch (Exception ex)
         {
@@ -341,6 +345,19 @@ internal static partial class SelfTest
             vm.OpenPianoRoll();
             await Task.Delay(500);
             Check("editor-de-notas-abierto", vm.IsPianoRollOpen && vm.PianoRollClip == take);
+            var pianoRoll = window.PianoRoll;
+            pianoRoll.Fit();
+            double atFit = pianoRoll.VisibleStartFrame;
+            pianoRoll.ScrollTime(1);
+            bool canScrollRight = pianoRoll.VisibleStartFrame > 0;
+            pianoRoll.ScrollTime(-1);
+            pianoRoll.ScrollTime(-1);
+            double atScrollLimit = pianoRoll.VisibleStartFrame;
+            pianoRoll.ZoomTimeAt(300, 1.25);
+            double atZoomLimit = pianoRoll.VisibleStartFrame;
+            Check("piano-roll-inicio-compas-1", atFit == 0 && canScrollRight && atScrollLimit == 0 && atZoomLimit == 0,
+                new { atFit, canScrollRight, atScrollLimit, atZoomLimit });
+            pianoRoll.Fit();
             int count = take.Data.Notes!.Count;
             string before = vm.BeginNoteEdit();
             take.Data.Notes.Add(new MidiNote { Start = rate / 2 + 37, Length = rate / 4, Key = 72, Velocity = 90 });

@@ -140,7 +140,7 @@ internal static partial class SelfTest
 
         await vm.LoadProjectAsync(original);
         var reloaded = vm.Tracks[0].Clips.FirstOrDefault(c => c.Data.Id == id);
-        Check("persistencia-v2", reloaded is not null && reloaded.Data.FadeInCurve == FadeCurve.SCurve && reloaded.Data.GainDb == -5 && vm.Project.FormatVersion == 4);
+        Check("persistencia-v2", reloaded is not null && reloaded.Data.FadeInCurve == FadeCurve.SCurve && reloaded.Data.GainDb == -5 && vm.Project.FormatVersion >= 4);
         window.ZoomFit();
     }
 }

@@ -48,6 +48,10 @@ public sealed partial class TrackHeader : UserControl
         MonitorButton.IsEnabled = track.IsAudio;
         InputCombo.Visibility = track.IsAudio ? Visibility.Visible : Visibility.Collapsed;
         InstrumentCombo.Visibility = track.IsMidi ? Visibility.Visible : Visibility.Collapsed;
+        // Un bus o grupo no graba, no monitorea ni lleva clips: en su lugar se ve qué le llega.
+        var notBus = track.IsBus ? Visibility.Collapsed : Visibility.Visible;
+        ArmButton.Visibility = MonitorButton.Visibility = FxButton.Visibility = RecLabel.Visibility = notBus;
+        BusInfo.Visibility = track.IsBus ? Visibility.Visible : Visibility.Collapsed;
 
         Bind(NameBox, TextBox.TextProperty, nameof(TrackViewModel.Name), BindingMode.OneWay);
         Bind(ArmButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.Armed));
@@ -65,17 +69,25 @@ public sealed partial class TrackHeader : UserControl
             InputCombo.ItemsSource = track.InputOptions;
             Bind(InputCombo, Selector.SelectedIndexProperty, nameof(TrackViewModel.InputIndex));
         }
-        else
+        else if (track.IsMidi)
         {
             InstrumentCombo.ItemsSource = track.InstrumentNames;
             Bind(InstrumentCombo, Selector.SelectedIndexProperty, nameof(TrackViewModel.InstrumentIndex));
         }
+        OutCombo.ItemsSource = track.OutputOptions;
+        Bind(OutCombo, Selector.SelectedIndexProperty, nameof(TrackViewModel.OutputIndex));
+        SendCombo.ItemsSource = track.SendOptions;
+        Bind(SendCombo, Selector.SelectedIndexProperty, nameof(TrackViewModel.SendIndex));
+        Bind(SendOnButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.SendEnabled));
+        Bind(PreButton, ToggleButton.IsCheckedProperty, nameof(TrackViewModel.SendPreFader));
+        Bind(SendSlider, RangeBase.ValueProperty, nameof(TrackViewModel.SendLevelDb));
         track.PropertyChanged += OnTrackChanged;
         foreach (string name in new[]
                  {
                      nameof(TrackViewModel.LaneHeight), nameof(TrackViewModel.HeaderBackground), nameof(TrackViewModel.VolumeText),
                      nameof(TrackViewModel.PanText), nameof(TrackViewModel.LowText), nameof(TrackViewModel.LockGlyph),
-                     nameof(TrackViewModel.ShowVol), nameof(TrackViewModel.MeterLeftWidth),
+                     nameof(TrackViewModel.ShowVol), nameof(TrackViewModel.MeterLeftWidth), nameof(TrackViewModel.RoutingInfo),
+                     nameof(TrackViewModel.SendEnabled), nameof(TrackViewModel.SendLevelText), nameof(TrackViewModel.HasSendTargets),
                  })
             Refresh(name);
         Refresh(nameof(TrackViewModel.MidText));
@@ -105,6 +117,19 @@ public sealed partial class TrackHeader : UserControl
                 VolPanel.Visibility = track.ShowVol ? Visibility.Visible : Visibility.Collapsed;
                 EqPanel.Visibility = track.ShowEq ? Visibility.Visible : Visibility.Collapsed;
                 BusPanel.Visibility = track.ShowBus ? Visibility.Visible : Visibility.Collapsed;
+                break;
+            case nameof(TrackViewModel.RoutingInfo):
+                BusInfo.Text = track.RoutingInfo;
+                ToolTipService.SetToolTip(BusInfo, track.RoutingInfo);
+                if (!track.IsBus) ToolTipService.SetToolTip(SendCombo, "Envíos de esta pista: " + track.RoutingInfo + " (● = envío activo)");
+                break;
+            case nameof(TrackViewModel.SendEnabled):
+                PreButton.IsEnabled = SendSlider.IsEnabled = track.SendEnabled;
+                break;
+            case nameof(TrackViewModel.SendLevelText): SendText.Text = track.SendLevelText; break;
+            case nameof(TrackViewModel.HasSendTargets):
+                SendRow.Visibility = track.HasSendTargets ? Visibility.Visible : Visibility.Collapsed;
+                NoBusHint.Visibility = track.HasSendTargets ? Visibility.Collapsed : Visibility.Visible;
                 break;
             case nameof(TrackViewModel.MeterLeftWidth) or nameof(TrackViewModel.MeterRightWidth):
                 MeterLeft.Width = track.MeterLeftWidth;
@@ -136,6 +161,16 @@ public sealed partial class TrackHeader : UserControl
     private void Fx_Click(object sender, RoutedEventArgs e)
     {
         if (_track is not null) Owner?.RequestTrackFx(_track);
+    }
+
+    private void NewBus_Click(object sender, RoutedEventArgs e)
+    {
+        if (_track is not null) Owner?.AddBus(OndaStudio.Core.Project.TrackKind.Bus, sendFrom: _track);
+    }
+
+    private void Send_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (_track is { SendEnabled: true } t) ValueEditor.Show(SendText, "Nivel del envío (dB)", t.SendLevelDb, -60, 6, v => t.SendLevelDb = v);
     }
 
     private void Delete_Click(object sender, RoutedEventArgs e)

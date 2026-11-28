@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -12,7 +13,13 @@ internal static class ValueEditor
 {
     public static void Show(FrameworkElement anchor, string label, double value, double min, double max, Action<double> apply, Point? at = null)
     {
-        var box = new NumberBox { Header = label, Value = Math.Round(value, 3), Minimum = min, Maximum = max, Width = 150 };
+        var box = new TextBox
+        {
+            Header = label,
+            Text = Math.Round(value, 3).ToString(CultureInfo.CurrentCulture),
+            Width = 150,
+            IsSpellCheckEnabled = false,
+        };
         var accept = new Button { Content = "Aplicar", VerticalAlignment = VerticalAlignment.Bottom };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         row.Children.Add(box);
@@ -22,13 +29,25 @@ internal static class ValueEditor
         void Commit()
         {
             if (done) return;
+            string input = box.Text.Trim();
+            if ((!double.TryParse(input, NumberStyles.Float, CultureInfo.CurrentCulture, out double typed)
+                && !double.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out typed))
+                || !double.IsFinite(typed))
+            {
+                box.Focus(FocusState.Programmatic);
+                box.SelectAll();
+                return;
+            }
             done = true;
-            // Al quitar el foco, el cuadro valida lo tecleado.
-            accept.Focus(FocusState.Programmatic);
             flyout.Hide();
-            if (double.IsFinite(box.Value)) apply(Math.Clamp(box.Value, min, max));
+            apply(Math.Clamp(typed, min, max));
         }
         accept.Click += (_, _) => Commit();
+        flyout.Opened += (_, _) =>
+        {
+            box.Focus(FocusState.Programmatic);
+            box.SelectAll();
+        };
         box.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler((_, e) =>
         {
             if (e.Key == VirtualKey.Enter) Commit();

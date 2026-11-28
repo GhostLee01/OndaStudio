@@ -81,6 +81,7 @@ public sealed partial class WaveEditorView : UserControl
         {
             if (_updatingScroll) return;
             _viewStart = e.NewValue;
+            RefreshAnalysis();
             InvalidateAll();
         };
     }
@@ -96,7 +97,13 @@ public sealed partial class WaveEditorView : UserControl
         vm.ViewModeChanged += Reload;
         vm.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(MainViewModel.CursorFrame) && vm.IsEditorView) InvalidateAll();
+            if (!vm.IsEditorView) return;
+            if (e.PropertyName is nameof(MainViewModel.CursorFrame))
+            {
+                UpdateSpectrumPosition();
+                InvalidateAll();
+            }
+            if (e.PropertyName is nameof(MainViewModel.CanPaste) or nameof(MainViewModel.CanEdit)) UpdateEditButtons();
         };
     }
 
@@ -112,15 +119,21 @@ public sealed partial class WaveEditorView : UserControl
 
     private void Reload()
     {
-        if (_vm is null || !_vm.IsEditorView || _vm.EditorClip is not { } clip) return;
+        if (_vm is null || !_vm.IsEditorView || _vm.EditorClip is not { } clip)
+        {
+            _pieces = [];
+            CloseAnalysis();
+            return;
+        }
         _pieces = _vm.ContiguousRun(clip);
         if (_pieces.Count == 0) return;
         // Se conserva el zoom mientras se mire el mismo tramo (partirlo en trozos no lo cambia).
-        string key = $"{clip.FullPath}|{RegionStart}|{RegionEnd}";
+        string key = $"{_vm.ProjectPath}|{_vm.EditorRegionId}";
         if (key != _regionKey)
         {
             _regionKey = key;
             _fitPending = true;
+            _keyboardAnchor = null;
         }
         TitleText.Text = $"{clip.Title}  ·  {_vm.TrackOf(clip)?.Name}  ·  {TimeFormat.Short((double)(RegionEnd - RegionStart) / Rate)}"
             + (_vm.IsLocked(clip) ? "  ·  pista bloqueada" : "");
@@ -136,10 +149,11 @@ public sealed partial class WaveEditorView : UserControl
         GainText.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(ClipShapes.Saturates(clip) ? ClipShapes.ClipColor : Colors.White);
         FadeInText.Text = $"Entrada {(double)ClipEdits.VisibleFade(data, true) / Rate:0.000} s";
         FadeOutText.Text = $"Salida {(double)ClipEdits.VisibleFade(data, false) / Rate:0.000} s";
-        bool selection = _vm.HasSelection;
-        FromText.Text = "Desde " + (selection ? TimeFormat.Clock((double)_vm.SelectionStart / Rate) : "—");
-        ToText.Text = "Hasta " + (selection ? TimeFormat.Clock((double)_vm.SelectionEnd / Rate) : "—");
-        LengthText.Text = selection ? $"{_vm.SelectionEnd - _vm.SelectionStart:N0} muestras" : "Sin selección";
+        var selection = Selection();
+        FromText.Text = "Desde " + (selection is { } s ? $"{s.From:N0}" : "—");
+        ToText.Text = "Hasta " + (selection is { } e ? $"{e.To:N0}" : "—");
+        LengthText.Text = selection is { } range ? $"{range.To - range.From:N0} muestras" : $"Muestra {_vm.CursorFrame:N0}";
+        UpdateEditButtons();
     }
 
     // ---------- zoom ----------
@@ -201,6 +215,7 @@ public sealed partial class WaveEditorView : UserControl
         Scroll.SmallChange = visible * 0.1;
         Scroll.Value = _viewStart;
         _updatingScroll = false;
+        RefreshAnalysis();
         InvalidateAll();
     }
 
@@ -215,6 +230,7 @@ public sealed partial class WaveEditorView : UserControl
     /// <summary>Llamado en cada fotograma mientras se reproduce.</summary>
     public void OnFrame()
     {
+        UpdateSpectrumPosition();
         if (_vm?.PlayheadFrame is { } playhead && playhead >= RegionStart && playhead < RegionEnd)
         {
             double visible = WaveWidth * _framesPerDip;
@@ -235,6 +251,18 @@ public sealed partial class WaveEditorView : UserControl
         var ds = args.DrawingSession;
         if (_vm is null || _pieces.Count == 0) return;
         float h = (float)sender.ActualHeight;
+        if (_framesPerDip <= 1)
+        {
+            long stepFrames = Math.Max(1, (long)Math.Ceiling(80 * _framesPerDip));
+            long first = (long)Math.Floor(_viewStart / stepFrames) * stepFrames;
+            for (long frame = first; frame <= Math.Min(RegionEnd, _viewStart + WaveWidth * _framesPerDip); frame += stepFrames)
+            {
+                float x = X(frame);
+                ds.DrawLine(x, h * 0.6f, x, h, RulerTick);
+                ds.DrawText($"{frame:N0}", x + 3, 3, RulerText, _rulerFormat);
+            }
+            return;
+        }
         double secondsPerDip = _framesPerDip / Rate;
         // Paso «redondo» (1, 2 o 5) que deja al menos 90 px entre marcas.
         double minimum = Math.Max(1e-9, secondsPerDip * 90);
@@ -253,14 +281,18 @@ public sealed partial class WaveEditorView : UserControl
     {
         var ds = args.DrawingSession;
         if (_vm is null || _pieces.Count == 0) return;
-        float w = (float)sender.ActualWidth, h = (float)sender.ActualHeight;
-        foreach (var piece in _pieces) DrawPiece(sender, ds, piece, w, h);
-        for (int i = 1; i < _pieces.Count; i++)
+        float w = (float)sender.ActualWidth, h = WaveHeight((float)sender.ActualHeight);
+        if (h > 0)
         {
-            float x = X(_pieces[i].Data.Start);
-            ds.DrawLine(x, 0, x, h, PieceLine);
+            foreach (var piece in _pieces) DrawPiece(sender, ds, piece, w, h);
+            for (int i = 1; i < _pieces.Count; i++)
+            {
+                float x = X(_pieces[i].Data.Start);
+                ds.DrawLine(x, 0, x, h, PieceLine);
+            }
+            foreach (var piece in _pieces) DrawControls(ds, piece, w, h);
         }
-        foreach (var piece in _pieces) DrawControls(ds, piece, w, h);
+        DrawSpectrogram(sender, ds, w, h, (float)sender.ActualHeight - h);
     }
 
     private void DrawPiece(ICanvasResourceCreator creator, CanvasDrawingSession ds, ClipView piece, float w, float h)
@@ -269,11 +301,16 @@ public sealed partial class WaveEditorView : UserControl
         int colStart = (int)Math.Ceiling(Math.Max(X(data.Start), 0));
         int colEnd = (int)Math.Floor(Math.Min(X(data.End), w));
         if (colEnd - colStart < 1) return;
+        if (data.Muted)
+        {
+            ds.DrawLine(colStart, h / 2, colEnd, h / 2, MidLine);
+            return;
+        }
         float linear = (float)Math.Pow(10, data.GainDb / 20);
         float Gain(double timelineFrame) =>
             linear * ClipEdits.Envelope(data, (long)Math.Clamp(timelineFrame - data.Start, 0, data.Length - 1)) * (data.Invert ? -1 : 1);
 
-        if (_framesPerDip < PeakStore.BlockSize && ReadSamples(piece.FullPath))
+        if (_framesPerDip < PeakStore.BlockSize && ReadSamples(piece))
         {
             DrawSamples(creator, ds, data.Start, data.Offset, data.Length, colStart, colEnd, h, Gain);
             return;
@@ -369,13 +406,12 @@ public sealed partial class WaveEditorView : UserControl
     }
 
     /// <summary>Deja en memoria las muestras del archivo que se ven (como mucho unos cientos de miles).</summary>
-    private bool ReadSamples(string path)
+    private bool ReadSamples(ClipView piece)
     {
-        // Rango visible en frames del archivo (todos los trozos comparten la misma correspondencia).
-        var first = _pieces[0].Data;
-        long shift = first.Offset - first.Start;
-        long from = Math.Max(0, (long)_viewStart + shift - 2);
-        long to = (long)(_viewStart + WaveWidth * _framesPerDip) + shift + 4;
+        string path = piece.FullPath;
+        var data = piece.Data;
+        long from = data.Offset + Math.Max(0, (long)_viewStart - data.Start - 2);
+        long to = data.Offset + Math.Min(data.Length, (long)(_viewStart + WaveWidth * _framesPerDip) - data.Start + 4);
         if (path == _cachePath && from >= _cacheFrom && to <= _cacheFrom + _cacheFrames) return true;
         try
         {
@@ -385,17 +421,17 @@ public sealed partial class WaveEditorView : UserControl
             long total = reader.SampleCount;
             long frames = Math.Max(0, Math.Min(total, to + margin) - from);
             int channels = reader.WaveFormat.Channels;
-            var data = new float[frames * channels];
+            var buffer = new float[frames * channels];
             reader.Position = from * reader.WaveFormat.BlockAlign;
             var samples = reader.ToSampleProvider();
             int read = 0;
-            while (read < data.Length)
+            while (read < buffer.Length)
             {
-                int n = samples.Read(data.AsSpan(read));
+                int n = samples.Read(buffer.AsSpan(read));
                 if (n <= 0) break;
                 read += n;
             }
-            (_cachePath, _cacheFrom, _cacheFrames, _cacheChannels, _cache) = (path, from, read / channels, channels, data);
+            (_cachePath, _cacheFrom, _cacheFrames, _cacheChannels, _cache) = (path, from, read / channels, channels, buffer);
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or InvalidDataException)
@@ -479,7 +515,8 @@ public sealed partial class WaveEditorView : UserControl
 
     private (Mode Mode, ClipView? Piece) Hit(Point p)
     {
-        float h = (float)Overlay.ActualHeight;
+        float h = WaveHeight((float)Overlay.ActualHeight);
+        if (p.Y >= h) return (Mode.Select, PieceAt(FrameAt(p.X)));
         if (p.Y <= 14)
         {
             // El tirador más cercano entre todos los trozos.
@@ -514,6 +551,7 @@ public sealed partial class WaveEditorView : UserControl
     private void OnPressed(object sender, PointerRoutedEventArgs e)
     {
         if (_vm is null || !_vm.CanEdit || _pieces.Count == 0) return;
+        _keyboardAnchor = null;
         var point = e.GetCurrentPoint(Overlay);
         var p = point.Position;
         long frame = FrameAt(p.X);
@@ -703,6 +741,13 @@ public sealed partial class WaveEditorView : UserControl
         Item("Fundido de salida en la selección", () => _vm.ApplyFade(target, false), !locked && Selection() is not null);
         Item("Ganancia del clip…", () => ClipShapes.TypeGain(_vm, piece, Overlay, at), !locked);
         menu.Items.Add(new MenuFlyoutSeparator());
+        Item("Cortar selección", _vm.CutClip, !locked && Selection() is not null);
+        Item("Copiar selección", _vm.CopyClip, Selection() is not null);
+        Item("Pegar", _vm.PasteClip, !locked && _vm.CanPaste);
+        Item("Pegar mezcla", () => _ = _vm.MixPasteWaveAsync(), !locked && _vm.CanPaste);
+        Item("Silenciar selección", _vm.SilenceWaveSelection, !locked && Selection() is not null);
+        Item("Procesar selección…", () => EffectsRequested?.Invoke(), !locked && Selection() is not null);
+        menu.Items.Add(new MenuFlyoutSeparator());
         Item("Seleccionar todo", () => _vm.SetSelection(RegionStart, RegionEnd));
         Item("Acercar a la selección", ZoomToSelection, Selection() is not null);
         Item("Quitar la selección", () => _vm.SetSelection(0, 0), Selection() is not null);
@@ -770,10 +815,10 @@ public sealed partial class WaveEditorView : UserControl
     }
 
     private void From_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e) =>
-        ValueEditor.Show(FromText, "Inicio de la selección (s)", _vm!.SelectionStartSeconds, (double)RegionStart / Rate, (double)RegionEnd / Rate,
-            v => _vm.SelectionStartSeconds = v);
+        ValueEditor.Show(FromText, "Desde la muestra", Selection()?.From ?? Math.Clamp(_vm!.CursorFrame, RegionStart, RegionEnd),
+            RegionStart, RegionEnd, v => _vm!.SetSelection((long)Math.Round(v), Math.Clamp(Math.Max((long)Math.Round(v), _vm.SelectionEnd), RegionStart, RegionEnd)));
 
     private void To_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e) =>
-        ValueEditor.Show(ToText, "Fin de la selección (s)", _vm!.SelectionEndSeconds, (double)RegionStart / Rate, (double)RegionEnd / Rate,
-            v => _vm.SelectionEndSeconds = v);
+        ValueEditor.Show(ToText, "Hasta la muestra (sin incluir)", Selection()?.To ?? Math.Clamp(_vm!.CursorFrame, RegionStart, RegionEnd),
+            RegionStart, RegionEnd, v => _vm!.SetSelection(Math.Clamp(Math.Min((long)Math.Round(v), _vm.SelectionStart), RegionStart, RegionEnd), (long)Math.Round(v)));
 }

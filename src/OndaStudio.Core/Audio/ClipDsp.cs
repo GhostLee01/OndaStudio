@@ -10,12 +10,20 @@ public sealed class ClipDsp
     private readonly int _channels;
     private readonly Biquad[][] _filters;
     private readonly double _attack, _release;
+    private readonly AutomationPoint[]? _volume, _wetDry;
+    private readonly float[]? _dry;
     private double _envelope;
 
     public ClipDsp(ClipData clip, int sampleRate, int channels)
     {
         _clip = clip;
         _channels = channels;
+        if (clip.Automation?.Volume is { Length: > 0 } volume) _volume = volume;
+        if (clip.Automation?.WetDry is { Length: > 0 } wetDry)
+        {
+            _wetDry = wetDry;
+            _dry = new float[channels];
+        }
         _attack = Math.Exp(-1.0 / (sampleRate * 0.010));
         _release = Math.Exp(-1.0 / (sampleRate * 0.100));
         _filters = Enumerable.Range(0, channels).Select(_ => new[]
@@ -37,10 +45,13 @@ public sealed class ClipDsp
         float gain = (float)Math.Pow(10, _clip.GainDb / 20) * (_clip.Invert ? -1 : 1);
         for (int f = 0; f < samples.Length / _channels; f++)
         {
+            long localFrame = localStart + f;
+            long sourceFrame = _clip.Offset + localFrame;
             double peak = 0;
             for (int c = 0; c < _channels; c++)
             {
                 float value = samples[f * _channels + c];
+                if (_dry is not null) _dry[c] = value;
                 foreach (var filter in _filters[c]) value = filter.Process(value);
                 samples[f * _channels + c] = value;
                 peak = Math.Max(peak, Math.Abs(value));
@@ -54,8 +65,25 @@ public sealed class ClipDsp
                 double over = Math.Max(0, db - _clip.ThresholdDb);
                 compression = Math.Pow(10, -over * (1 - 1 / _clip.Ratio) / 20);
             }
-            float multiplier = gain * (float)compression * ClipEdits.Envelope(_clip, localStart + f);
-            for (int c = 0; c < _channels; c++) samples[f * _channels + c] *= multiplier;
+            float envelope = ClipEdits.Envelope(_clip, localFrame);
+            float automationGain = 1;
+            if (_volume is not null)
+                automationGain = (float)Math.Pow(10, AutomationData.ValueAt(_volume, sourceFrame) / 20);
+            if (_wetDry is not null)
+            {
+                float level = gain * envelope * automationGain;
+                float wet = (float)AutomationData.ValueAt(_wetDry, sourceFrame);
+                for (int c = 0; c < _channels; c++)
+                {
+                    int i = f * _channels + c;
+                    samples[i] = level * (_dry![c] * (1f - wet) + wet * samples[i] * (float)compression);
+                }
+            }
+            else
+            {
+                float multiplier = gain * (float)compression * envelope * automationGain;
+                for (int c = 0; c < _channels; c++) samples[f * _channels + c] *= multiplier;
+            }
         }
     }
 

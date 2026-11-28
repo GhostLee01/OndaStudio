@@ -23,10 +23,12 @@ OndaStudio/
 │  │  ├─ Editing/                   Historial (50 pasos), ediciones de clips y presets de edición
 │  │  ├─ Midi/MidiCore.cs           Instrumentos GM, programación de notas, grabador MIDI, cuantizar
 │  │  ├─ Mixing/Mixing.cs           Ley de paneo, búfer circular sin bloqueos, tempo, metrónomo
-│  │  └─ Project/ProjectModel.cs    Proyecto, pistas, clips y notas (.onda en JSON)
+│  │  ├─ Project/ProjectModel.cs    Proyecto, pistas, clips y notas (.onda en JSON)
+│  │  └─ Project/Routing.cs         Salidas y envíos entre pistas, sin ciclos
 │  ├─ OndaStudio.Audio/           Motor de audio (NAudio 3)
 │  │  ├─ Engine/AudioEngine.cs      Mezcla, transporte, lectura desde disco, grabación compensada
 │  │  ├─ Engine/EngineParts.cs      Mapa reloj↔línea de tiempo, lector de pistas, escritor de tomas
+│  │  ├─ Engine/MixGraph.cs         Grafo de mezcla pistas → buses → Master (reproducción y exportación)
 │  │  ├─ Input/WasapiInput.cs       Captura WASAPI (compartida o exclusiva, RAW, marcas QPC)
 │  │  ├─ Output/WasapiOutput.cs     Salida WASAPI propia (reloj maestro del motor)
 │  │  ├─ Devices/AsioDuplexDevice   ASIO con entrada y salida en el mismo ciclo
@@ -76,6 +78,58 @@ La fase 2 está en curso. Ya está el bloque 1:
 - **Búfer automático**: empieza en el mínimo del dispositivo y sube un escalón si hay varios
   cortes seguidos. El tamaño encontrado se recuerda para ese equipo.
 - El botón **Audio** de la barra vuelve a abrir los ajustes de audio, grabación y MIDI.
+
+Y el bloque 2, **buses y grupos**:
+
+- **Pistas › Agregar bus auxiliar** (o «+ Pista»): un bus suma los envíos que recibe. Sirve
+  para un efecto compartido (la reverb llega en la fase 4; hoy el bus tiene EQ, volumen,
+  paneo, M y S).
+- **Agregar grupo**: suma varias pistas en una. La pista seleccionada sale por el grupo nuevo;
+  elige el grupo en el **Out** de las demás.
+- **Out** (pestaña Vol): Master, un bus o un grupo. Solo aparecen los destinos que no forman un
+  ciclo, y el proyecto los vuelve a comprobar al abrir.
+- **Envíos** (pestaña Bus): elige el bus, actívalo con **On**, ajusta el nivel (doble clic para
+  teclearlo) y marca **Pre** si no debe seguir al volumen de la pista. «+ Bus» crea un bus y le
+  envía la pista en un paso.
+- **Solo**: una pista en solo se sigue oyendo por sus buses y grupos; un grupo en solo hace
+  sonar sus pistas.
+- La **exportación** usa el mismo grafo de mezcla que la reproducción: suena igual.
+- Cambiar el ruteo mientras suena no detiene la reproducción, y volumen, paneo, M, S y envíos
+  cambian en una rampa de pocos milisegundos (sin chasquidos).
+- Los proyectos pasan al formato 5; los anteriores abren sin cambios.
+
+El bloque 3 añade **automatización con nodos**:
+
+- En Multipista, abre **Pistas › Automatización de pista** o **Editar › Automatización de clip** y
+  elige **Volumen**, **Paneo** o **Wet/Dry**. También están en el menú de clic derecho de la línea de tiempo.
+- Haz clic para añadir un nodo y arrástralo para moverlo. Con clic derecho puedes teclear su valor o
+  eliminarlo. **Esc** cierra la curva. Los cambios se guardan en el proyecto y se deshacen con **Ctrl+Z**.
+- Las curvas de pista siguen la línea de tiempo y funcionan también en pistas MIDI, buses y grupos.
+  Las curvas de clip de audio viajan con el contenido. **Wet/Dry** controla cuánto EQ de pista o cuánto EQ y
+  compresor del clip se escucha. Las curvas se aplican tanto al reproducir como al exportar.
+
+El bloque 4 añade **fundidos cruzados**.
+
+- Superpón el final de un clip de audio con el principio de otro en la misma pista. El fundido aparece
+  en una franja violeta bajo las ondas.
+- Arrastra el tirador para acortar o alargar la transición. Con clic derecho puedes elegir la curva,
+  escribir su duración en milisegundos o volver a sumar ambos clips. Los ajustes se guardan con el proyecto.
+- Al abrir proyectos anteriores, los solapes guardados conservan su mezcla. Para aplicarles un fundido,
+  haz clic derecho en la parte inferior del solape y elige **Activar fundido cruzado**. Al grabar encima, la toma nueva
+  sigue reemplazando el tramo anterior.
+
+### Edición de onda por muestra
+
+- En **Edición** (F12), pulsa **Muestras** para ver los puntos individuales. **←/→** mueve el cursor
+  una muestra y **Mayús+←/→** extiende la selección. Doble clic en **Desde** o **Hasta** para teclear el
+  número de muestra. El límite **Hasta** queda fuera de la selección.
+- **Ctrl+X** corta, **Ctrl+C** copia y **Ctrl+V** pega en el cursor o reemplaza la selección.
+  **Supr** elimina la selección y cierra el hueco dentro del tramo. **M** silencia la selección.
+  **Ctrl+Mayús+V** suma al audio existente desde el cursor o desde el principio de la selección.
+- **Numérico…**, **Normalizar** y los presets procesan el rango seleccionado. Los archivos de origen
+  se conservan, y cada edición se deshace con **Ctrl+Z**.
+- Alterna entre **Onda**, **Espectrograma** y **Dividida** con el selector. **FFT…** abre un analizador
+  flotante que sigue el cursor o el cabezal y muestra el pico en Hz y dBFS.
 
 El resto de este documento describe la base (versión 1).
 
@@ -279,12 +333,18 @@ El resto de este documento describe la base (versión 1).
 dotnet test tests/OndaStudio.Tests
 ```
 
-93 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
+129 pruebas. Las más importantes del motor graban **en lazo**: una pista con impulsos en
 posiciones conocidas suena por la salida simulada, vuelve por la entrada con latencias de
 45 ms y 150 ms, y se graba en otra pista. Los impulsos grabados deben caer en la misma
 muestra que los originales. Las de MIDI comprueban que una nota tocada se coloca en la
 muestra que sonaba, el pedal de sostén, que no queden notas colgadas al saltar, la ida y
-vuelta de archivos .mid con tempo, y que la exportación incluya las pistas MIDI.
+vuelta de archivos .mid con tempo, y que la exportación incluya las pistas MIDI. Las de buses
+comparan muestra a muestra la reproducción con la exportación, prueban los envíos pre y post,
+el solo a través de buses, el rechazo de ciclos, la migración de proyectos v4 a v5, que el
+hilo de audio no reserve memoria, que los cambios en vivo vayan en rampa sin saltos y que
+cambiar el ruteo mientras suena no corte la reproducción. Las de automatización comparan también
+reproducción y exportación con nodos y fundidos cruzados, y comprueban la persistencia, el recorte y el reinicio del bucle.
+Las del editor de onda cubren el corte y el pegado por muestras, la conservación de las fuentes y el análisis FFT.
 
 Prueba opcional con tu salida real (envía silencio, no suena nada):
 
@@ -292,10 +352,12 @@ Prueba opcional con tu salida real (envía silencio, no suena nada):
 $env:ONDA_HW_TESTS = "1"; dotnet test tests/OndaStudio.Tests --filter HardwareSmokeTests
 ```
 
-Autoprueba de la app real con el dispositivo simulado (82 comprobaciones). Graba una guía
+Autoprueba de la app real con el dispositivo simulado (113 comprobaciones). Graba una guía
 con conteo previo, graba otra pista encima y mide la alineación. Después prueba la mezcla,
 las ediciones y la exportación, las flechas, los presets, MIDI en vivo y grabado, el editor
-de notas y los archivos .mid, y vuelve a abrir el proyecto. No abre el micrófono ni los
+de notas y los archivos .mid, el monitoreo, los buses, grupos y envíos, la automatización, los fundidos cruzados
+y la edición de onda por muestra con el espectrograma y la FFT.
+Vuelve a abrir el proyecto. No abre el micrófono ni los
 teclados MIDI y no cambia tus preferencias:
 
 ```powershell

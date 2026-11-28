@@ -20,6 +20,7 @@
     <Grid Background="#0E1117">
         <Grid.RowDefinitions>
             <RowDefinition Height="36" />
+            <RowDefinition Height="34" />
             <RowDefinition Height="22" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -43,15 +44,39 @@
             </StackPanel>
         </Grid>
 
-        <win2d:CanvasControl x:Name="Ruler" Grid.Row="1" ClearColor="#12151C" />
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="1" Padding="10,0" ColumnSpacing="10" Background="#12151C">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Button x:Name="CutButton" Style="{StaticResource EditorButton}" Content="Cortar" Click="CutSelection_Click" ToolTipService.ToolTip="Cortar selección (Ctrl+X)" />
+                <Button x:Name="CopyButton" Style="{StaticResource EditorButton}" Content="Copiar" Click="CopySelection_Click" ToolTipService.ToolTip="Copiar selección (Ctrl+C)" />
+                <Button x:Name="PasteButton" Style="{StaticResource EditorButton}" Content="Pegar" Click="PasteSelection_Click" ToolTipService.ToolTip="Pegar en el cursor o reemplazar la selección (Ctrl+V)" />
+                <Button x:Name="MixButton" Style="{StaticResource EditorButton}" Content="Pegar mezcla" Click="MixSelection_Click" ToolTipService.ToolTip="Sumar al audio existente (Ctrl+Mayús+V)" />
+                <Button x:Name="SilenceButton" Style="{StaticResource EditorButton}" Content="Silenciar" Click="SilenceSelection_Click" ToolTipService.ToolTip="Silenciar la selección (M)" />
+            </StackPanel>
+            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <Button Style="{StaticResource EditorButton}" Content="Muestras" Click="SampleZoom_Click" ToolTipService.ToolTip="Ver muestras individuales alrededor del cursor" />
+                <ComboBox x:Name="DisplayModeBox" SelectedIndex="0" FontSize="12" MinHeight="28" SelectionChanged="DisplayMode_Changed"
+                          AutomationProperties.Name="Visualización del editor de onda">
+                    <ComboBoxItem Content="Onda" />
+                    <ComboBoxItem Content="Espectrograma" />
+                    <ComboBoxItem Content="Dividida" />
+                </ComboBox>
+                <Button Style="{StaticResource EditorButton}" Content="FFT…" Click="Spectrum_Click" ToolTipService.ToolTip="Abrir analizador FFT flotante" />
+            </StackPanel>
+        </Grid>
+        <win2d:CanvasControl x:Name="Ruler" Grid.Row="2" ClearColor="#12151C" />
+        <Grid Grid.Row="3">
             <win2d:CanvasControl x:Name="Wave" ClearColor="#0E1117" />
             <win2d:CanvasControl x:Name="Overlay" ClearColor="Transparent" IsTabStop="True" UseSystemFocusVisuals="False"
                                  AutomationProperties.Name="Editor de onda: arrastra para seleccionar; esquinas: fundidos; línea amarilla: ganancia" />
         </Grid>
-        <ScrollBar x:Name="Scroll" Grid.Row="3" Orientation="Horizontal" IndicatorMode="MouseIndicator" Margin="4,0" />
+        <ScrollBar x:Name="Scroll" Grid.Row="4" Orientation="Horizontal" IndicatorMode="MouseIndicator" Margin="4,0" />
 
-        <StackPanel Grid.Row="4" Orientation="Horizontal" Spacing="18" Padding="12,0" Background="#12151C">
+        <StackPanel Grid.Row="5" Orientation="Horizontal" Spacing="12" Padding="12,0" Background="#12151C">
             <TextBlock x:Name="GainText" Style="{StaticResource ValueText}" DoubleTapped="Gain_DoubleTapped" ToolTipService.ToolTip="Doble clic para teclear" />
             <TextBlock x:Name="FadeInText" Style="{StaticResource ValueText}" DoubleTapped="FadeIn_DoubleTapped" ToolTipService.ToolTip="Doble clic para teclear" />
             <TextBlock x:Name="FadeOutText" Style="{StaticResource ValueText}" DoubleTapped="FadeOut_DoubleTapped" ToolTipService.ToolTip="Doble clic para teclear" />

@@ -7,6 +7,7 @@ using NAudio.Wave;
 using OndaStudio.App.Services;
 using OndaStudio.Audio;
 using OndaStudio.Audio.Engine;
+using OndaStudio.Audio.Files;
 using OndaStudio.Core;
 using OndaStudio.Core.Audio;
 using OndaStudio.Core.Editing;
@@ -752,20 +753,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RefreshDevices();
     }
 
-    private void SyncEngineTracks()
+    /// <param name="routingOnly">
+    /// Solo cambió el ruteo (salidas, envíos, buses o grupos): el motor arma un grafo nuevo sin detener el transporte.
+    /// </param>
+    private void SyncEngineTracks(bool routingOnly = false)
     {
         UpdateMonitor();
+        RefreshRouting();
         if (!Engine.IsOpen) return;
-        var setups = Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi ? 2 : t.Channels,
-            t.IsMidi ? [] : t.Clips.Select(c => new ClipSource(c.FullPath, c.Data.Start, c.Data.Offset, c.Data.Length, c.Data)).ToList(), t.Mix,
-            t.IsMidi ? OndaStudio.Audio.Files.AudioFiles.MidiSetup(t.Data) : null)).ToList();
+        var setups = Tracks.Select(t => new TrackSetup(t.Id, t.IsMidi || t.IsBus ? 2 : t.Channels,
+            t.IsAudio ? t.Clips.Select(c => new ClipSource(c.FullPath, c.Data.Start, c.Data.Offset, c.Data.Length, c.Data)).ToList() : [], t.Mix,
+            t.IsMidi ? AudioFiles.MidiSetup(t.Data) : null, t.BuildRouting(), t.Data.Automation, AudioFiles.CrossfadeSpans(t.Data))).ToList();
+        if (routingOnly && Engine.TryUpdateRouting(setups)) return;
         Engine.SetTracks(setups);
     }
 
     // ---------- pistas ----------
 
-    private TrackViewModel CreateTrackViewModel(TrackData data) =>
-        new(data, ProjectChanged, OnArmChanged) { LaneHeight = LaneHeight, Tab = TrackTab, LockChanged = OnLockChanged, InstrumentChanged = _ => SyncEngineTracks() };
+    private TrackViewModel CreateTrackViewModel(TrackData data)
+    {
+        var track = new TrackViewModel(data, ProjectChanged, OnArmChanged) { LaneHeight = LaneHeight, Tab = TrackTab, LockChanged = OnLockChanged, InstrumentChanged = _ => SyncEngineTracks() };
+        WireRouting(track);
+        return track;
+    }
 
     /// <summary>Vista de un clip: los de audio apuntan a su archivo; los MIDI no tienen archivo.</summary>
     private ClipView ClipViewFor(ClipData clip, string projectPath) =>
@@ -802,17 +812,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
         string before = OndaStudio.Core.Editing.EditHistory.Snapshot(Project);
+        // Lo que salía a este bus vuelve a Master y sus envíos desaparecen (Ctrl+Z recupera todo).
+        int rerouted = track.IsBus ? Routing.Disconnect(Project, track.Id) : 0;
         Project.Tracks.Remove(track.Data);
         Tracks.Remove(track);
         if (PianoRollClip is { } open && track.Clips.Contains(open)) ClosePianoRoll();
         if (SelectedTrack == track) SelectedTrack = Tracks.FirstOrDefault();
-        SyncEngineTracks();
+        SyncEngineTracks(routingOnly: track.IsBus);
         if (track.Armed || track.Monitoring) OnArmChanged(track);
         TracksStructureChanged();
         SelectedClip = null;
         History.Record("Eliminar pista", before, Project);
         NotifyEditing();
-        StatusText = $"Pista «{track.Name}» eliminada (sus archivos siguen en la carpeta Audio del proyecto).";
+        StatusText = track.IsBus
+            ? $"«{track.Name}» eliminado" + (rerouted > 0 ? $": {rerouted} pista(s) vuelven a Master o pierden su envío (Ctrl+Z lo deshace)." : ".")
+            : $"Pista «{track.Name}» eliminada (sus archivos siguen en la carpeta Audio del proyecto).";
     }
 
     public void SelectTrackAt(int index)
@@ -925,7 +939,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (armed.Count == 0)
         {
             // Ninguna pista armada: se arma sola la seleccionada (o se crea una) para que «Grabar» simplemente grabe.
-            var target = SelectedTrack ?? Tracks.FirstOrDefault();
+            var target = SelectedTrack ?? Tracks.FirstOrDefault(t => !t.IsBus);
+            if (target is { IsBus: true })
+            {
+                StatusText = "Los buses y grupos no graban: elige una pista de audio o MIDI.";
+                return;
+            }
             if (target is { Locked: true })
             {
                 StatusText = LockedMessage;
@@ -988,7 +1007,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var track = Tracks.FirstOrDefault(t => t.Id == take.TrackId);
             if (track is null || ProjectPath is null) continue;
             var clip = new ClipData { Name = TakeName(track.Data), File = ProjectStore.MakeRelative(ProjectPath, take.Path), Start = take.Start, Offset = take.Offset, Length = take.Length };
-            replaced += ClipEdits.ClearRange(track.Data.Clips, clip.Start, clip.End);
+            replaced += ClipEdits.ClearRange(track.Data.Clips, clip.Start, clip.End, track: track.Data);
             track.Data.Clips.Add(clip);
             _peaks[take.Path] = take.Peaks;
             touched.Add(track);
@@ -1006,6 +1025,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             last = (track, clip);
             Project.FormatVersion = ProjectStore.CurrentVersion;
         }
+        Crossfades.Update(Project);
         foreach (var track in touched) RefreshClipViews(track);
         if (_pianoRollClip is { } open && !Tracks.Any(t => t.Clips.Contains(open))) ClosePianoRoll();
         if (last is { } newest && newest.Track.Clips.FirstOrDefault(c => c.Data == newest.Clip) is { } view) SelectClip(newest.Track, view);
@@ -1123,6 +1143,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _peaks.Clear();
             History.Clear();
             _clipboard = null;
+            _waveClipboard = null;
             SelectedClip = null;
             ClosePianoRoll();
             SetSelection(0, 0);
@@ -1158,6 +1179,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OpenEngine();
         SelectedTrack = Tracks.FirstOrDefault();
         _editorClipId = null;
+        _editorGroupId = null;
         if (IsEditorView) ShowMultitrack();
         MediaChanged?.Invoke();
         StatusText = upgradedFrom is null
@@ -1194,10 +1216,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 data.Tracks.Add(track);
             }
             var recoveredClip = new ClipData { File = relative, Start = take.PunchIn, Offset = 0, Length = info.Frames };
-            OndaStudio.Core.Editing.ClipEdits.ClearRange(track.Clips, recoveredClip.Start, recoveredClip.End);
+            ClipEdits.ClearRange(track.Clips, recoveredClip.Start, recoveredClip.End, track: track);
             track.Clips.Add(recoveredClip);
             names.Add(Path.GetFileName(take.Path));
         }
+        if (names.Count > 0) Crossfades.Update(data);
         return names;
     }
 
